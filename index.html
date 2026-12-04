@@ -13,7 +13,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="SpendTracker" />
-<link rel="apple-touch-icon" href="icon-192.png" />
+<!-- 180×180 is the size iOS actually uses on the home screen, so it gets its own file rather than
+     a downscaled 192. iOS copies the icon when you add the app, so a new icon only shows after the
+     app is removed and added again. icon.svg is the source all three PNGs are exported from. -->
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<link rel="icon" href="icon.svg" type="image/svg+xml" />
 
 <style>
   /* Theme tokens for the app's neutral chrome (backgrounds, borders, text). Category/accent
