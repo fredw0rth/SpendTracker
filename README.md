@@ -12,7 +12,9 @@
 | `tests/` | Unit tests for the above. Run with `npm test`. No dependencies to install. |
 | `manifest.json` | Tells iOS this is an installable app — name, icon, colours, fullscreen behaviour. |
 | `sw.js` | The service worker. Caches the app so it still opens if you have no signal. |
-| `icon-192.png` / `icon-512.png` | The home screen icon. |
+| `icon.svg` | **The icon's source.** A £ in a three-quarter budget ring, deep blue on black. The PNGs below are exported from it, and desktop browsers use it as the tab icon. |
+| `apple-touch-icon.png` | The iPhone home screen icon (180×180). |
+| `icon-192.png` / `icon-512.png` | The icon for Android and anything else that installs the app. |
 
 ## Why two app files (`app.jsx` and `app.js`)?
 
@@ -79,6 +81,10 @@ changed, same as always. Claude will:
   website on your phone, upload the new `app.js` (and `index.html` if that changed
   too), and commit. Your home screen icon picks up the change automatically next
   time you open it — no reinstalling, no App Store, nothing else needed.
+  **The one exception is the icon itself:** iOS copies it when you add the app to your home
+  screen and never refreshes it. To see a new icon, export an account backup first (Settings →
+  Move to another device), then remove the app from the home screen, add it again from Safari,
+  and import the backup if your data didn't survive.
 - If hosted anywhere else that lets you upload files (Netlify, your own web space,
   etc.): same idea — just overwrite the old `app.js` with the new one.
 

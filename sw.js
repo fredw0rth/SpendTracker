@@ -1,6 +1,6 @@
 // Cache name includes a version number — bump this any time index.html or app.jsx changes,
 // so returning users get the update instead of a stale cached copy.
-const CACHE_NAME = "spendtracker-v83";
+const CACHE_NAME = "spendtracker-v84";
 const CACHED_FILES = [
   "./",
   "./index.html",
@@ -10,6 +10,8 @@ const CACHED_FILES = [
   "./manifest.json",
   "./icon-192.png",
   "./icon-512.png",
+  "./apple-touch-icon.png",
+  "./icon.svg",
 ];
 
 // On install, pre-cache the app shell so it's available offline from the first load onward.
