@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <!-- SpendTracker's icon, and the source the PNG icons are exported from. A £ inside a budget
-       ring three-quarters round, deep blue on black. Everything sits inside a 186px radius so
+       ring three-quarters round, violet on black. Everything sits inside a 186px radius so
        Android's round "maskable" crop never clips it. The £ is Inter Display Black, outlined. -->
   <rect width="512" height="512" fill="#000"/>
-  <circle cx="256" cy="256" r="166" fill="none" stroke="#0F1E46" stroke-width="40"/>
-  <path d="M256 90A166 166 0 1 1 90 256" fill="none" stroke="#2563EB" stroke-width="40" stroke-linecap="round"/>
-  <path fill="#2563EB" d="M188 341H281.3C308.7 341 324 327.1 324 302.2V295.1H282.1V300.8C282.1 302.9 280.9 304.2 278.7 304.2H234.9C243.3 299.9 248.5 293.1 248.1 282.2L247.9 277.2H275.4V243.1H246.6L246.2 230.1C245.6 214.2 252.8 207.8 263.5 207.8C274 207.8 280.4 214 280.4 231.4H323.1C323.1 194.1 297.7 171 262.6 171C228 171 197.7 192.2 200.6 232.8L201.4 243.1H188V277.2H203.7L204.7 290.7C205.4 299.7 199.8 304.2 188.1 304.2H188Z"/>
+  <circle cx="256" cy="256" r="166" fill="none" stroke="#22114A" stroke-width="40"/>
+  <path d="M256 90A166 166 0 1 1 90 256" fill="none" stroke="#7C3AED" stroke-width="40" stroke-linecap="round"/>
+  <path fill="#7C3AED" d="M188 341H281.3C308.7 341 324 327.1 324 302.2V295.1H282.1V300.8C282.1 302.9 280.9 304.2 278.7 304.2H234.9C243.3 299.9 248.5 293.1 248.1 282.2L247.9 277.2H275.4V243.1H246.6L246.2 230.1C245.6 214.2 252.8 207.8 263.5 207.8C274 207.8 280.4 214 280.4 231.4H323.1C323.1 194.1 297.7 171 262.6 171C228 171 197.7 192.2 200.6 232.8L201.4 243.1H188V277.2H203.7L204.7 290.7C205.4 299.7 199.8 304.2 188.1 304.2H188Z"/>
 </svg>
