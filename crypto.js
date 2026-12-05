@@ -75,7 +75,7 @@
   // version am I actually running?" is answerable without a crash — the deployed copy of a PWA can
   // lag the repository, and there was previously no way to tell from inside the app.
   // Bump in lockstep with CACHE_NAME in sw.js. (It had drifted 17 releases behind before this.)
-  const BUILD = "v84";
+  const BUILD = "v85";
 
   const enc = new TextEncoder();
   const dec = new TextDecoder();
@@ -499,6 +499,7 @@
     warn: { background: "#1c1207", border: "1px solid #92400e", borderRadius: 10, padding: "12px 14px", fontSize: 12, color: "#fcd34d", lineHeight: 1.6, marginBottom: 14 },
     // Top-left appearance switch on the pre-unlock screens — mirrors app.jsx's bottom-right
     // helpFab safe-area pattern, mirrored to the opposite corner.
+    build: { fontSize: 11, color: "var(--text-secondary)", textAlign: "center", marginTop: 8 },
     preThemeToggle: { position: "fixed", left: "calc(14px + env(safe-area-inset-left))", top: "calc(14px + env(safe-area-inset-top))", zIndex: 50 },
   };
 
@@ -573,7 +574,10 @@
       hasBiometric && mode === "passphrase" &&
         h("button", { style: C.ghost, onClick: tryBiometric }, "Unlock with Face ID"),
       h("button", { style: C.link, onClick: () => { setErr(""); setPass(""); setMode(mode === "recovery" ? "passphrase" : "recovery"); } },
-        mode === "recovery" ? "Use passphrase instead" : "Forgot passphrase? Use recovery code")
+        mode === "recovery" ? "Use passphrase instead" : "Forgot passphrase? Use recovery code"),
+      // Which build this phone is running, readable before unlocking, so an update can be
+      // confirmed at a glance. Same number as the line at the bottom of Settings.
+      h("div", { style: C.build }, "Build " + BUILD)
     );
   }
 

@@ -12,7 +12,7 @@
 | `tests/` | Unit tests for the above. Run with `npm test`. No dependencies to install. |
 | `manifest.json` | Tells iOS this is an installable app — name, icon, colours, fullscreen behaviour. |
 | `sw.js` | The service worker. Caches the app so it still opens if you have no signal. |
-| `icon.svg` | **The icon's source.** A £ in a three-quarter budget ring, deep blue on black. The PNGs below are exported from it, and desktop browsers use it as the tab icon. |
+| `icon.svg` | **The icon's source.** A £ in a three-quarter budget ring, violet on black. The PNGs below are exported from it, and desktop browsers use it as the tab icon. |
 | `apple-touch-icon.png` | The iPhone home screen icon (180×180). |
 | `icon-192.png` / `icon-512.png` | The icon for Android and anything else that installs the app. |
 
