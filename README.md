@@ -162,7 +162,7 @@ current pay period. Change either box and the partner recalculates.
 - **A floating ＋ button (bottom-left)** logs to today's week from any tab, so you
   don't have to find the right week first.
 
-## Moves, and money parked in Trading 212
+## Moves, and the cash in Trading 212
 
 **Move** on the ＋ sheet records money going between your own accounts (Lloyds to Trading 212,
 Lloyds to Amex for the card bill). It isn't spending or income and never touches the budget.
@@ -173,12 +173,22 @@ Accounts that hold money rather than pay for things, such as Trading 212 or a sa
 split, or on a statement or the By card list. Every account starts with Trading 212; deleting it
 sticks.
 
-When a move goes into one, tick **Coming back out later** if the money is only parked there (next
-month's rent, the cost of a trip). When set-aside money comes back out, tick it again. The Summary
-tab's **Waiting to come out** card adds it up across every period: what was already there before
-you started logging moves (set once per account in Customisation, with a note on what it's for), plus
-ticked moves in, less ticked moves out. It only knows what's been logged, so it isn't the account's
-balance: interest and price moves aren't in it. Ticked moves don't count as saved on the Savings tab.
+Each account for moves gets a **cash card** on the Summary tab, kept by hand:
+
+- **Balance** — tap *Update* now and then and type in the cash in the account (cash only, not
+  investments). It's dated that day; after two weeks the date turns amber as a nudge.
+- **Held to come out** — lines for money sitting there that isn't yours to keep: rent waiting to go
+  out, last month's card bill. Untick a line once the money has gone out and tick it again when it's
+  back next month, so nothing needs retyping.
+- **Real cash buffer** — the balance less every line still ticked.
+
+Logged moves don't adjust any of it. Most of what changes the balance (interest, investing into a
+pie, rent going out) isn't logged in SpendTracker, and a figure nudged by only some of it would
+mislead; a balance you typed in, with its date, is honest about how current it is.
+
+(November 2026 had a *Coming back out later* tick on moves and an *Already there* amount in
+Customisation instead. The tick is gone, though older ticked moves still don't count as saved on
+the Savings tab, and the *Already there* amount became the account's first held line.)
 
 ## Moving your account between browsers/devices
 
