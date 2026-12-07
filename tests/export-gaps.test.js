@@ -205,9 +205,9 @@ test("each credit exports its kind; older ones say 'unspecified' instead of bein
   assert.equal(r.e1.creditKind, "", "spending rows have none");
 });
 
-test("the picker's first kind is Refund / paid back", () => {
+test("the picker's first kind is Refund / repaid", () => {
   assert.equal(A.CREDIT_KINDS[0].id, "refund");
-  assert.equal(A.CREDIT_KINDS[0].label, "Refund / paid back");
+  assert.equal(A.CREDIT_KINDS[0].label, "Refund / repaid");
 });
 
 test("logging a credit no longer stores a remembered kind", () => {
@@ -253,8 +253,9 @@ test("the Summary totals still report income and transfers, separately", () => {
   assert.equal(t.otherMoneyIn, 2000);
 });
 
-test("the kinds are the six the logging sheet offers", () => {
-  assert.deepEqual(A.CREDIT_KINDS.map(k => k.id), ["refund", "income", "transfer", "interest", "gift", "other"]);
+test("the logging sheet offers two kinds; the other four survive on older credits", () => {
+  assert.deepEqual(A.CREDIT_KINDS.map(k => k.id), ["refund", "gift"]);
+  assert.deepEqual(A.RETIRED_CREDIT_KINDS.map(k => k.id), ["income", "transfer", "interest", "other"]);
 });
 
 // ─── 6. Work claims: not claimed → claimed → paid ────────────────────────────
