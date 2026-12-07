@@ -44,34 +44,58 @@ const DEFAULT_CATEGORIES = [
 const DEFAULT_CATEGORY_ICON = Object.fromEntries(DEFAULT_CATEGORIES.map(c => [c.id, c.icon]));
 const MAX_CATEGORIES = 24;
 // What a credit actually was. Asked only when logging a credit (rare next to spending), as one row
-// of chips that always starts on Refund / paid back — the common case, so it costs no extra taps.
+// of chips that always starts on Refund / repaid — the common case, so it costs no extra taps.
 // Stored as `credit.kind`; credits logged before this have none and export as "unspecified"
 // rather than being guessed at.
+//
+// Only two are offered. Refund / repaid covers both a refund of your own spending and someone
+// paying you back; ticking Owed items is what tells those apart (see creditBudgetAmount). Gift /
+// windfall is everything else that comes in: parents, winnings, cashback.
 const CREDIT_KINDS = [
-    { id: "refund", label: "Refund / paid back" },
+    { id: "refund", label: "Refund / repaid" },
+    { id: "gift", label: "Gift / windfall" },
+];
+// Kinds no longer offered (December 2026). Money between your own accounts is a Move now, Trading
+// 212 interest is in the balance you update, and salary was never logged as money in. Older credits
+// keep their kind, its label and its budget effect, so no past period's figures move; opening one
+// shows its old kind alongside the two above, and switching is up to you.
+const RETIRED_CREDIT_KINDS = [
     { id: "income", label: "Income" },
     { id: "transfer", label: "Transfer in" },
     { id: "interest", label: "Interest/cashback" },
-    { id: "gift", label: "Gift" },
     { id: "other", label: "Other" },
 ];
-// Whether a credit adds to the period's budget. Income and transfers in are recorded (for the
-// review and the export) but are not spending money handed back, so they don't. Everything else —
-// and every credit logged before kinds existed — counts exactly as it always did, so no existing
-// period's figures move. EVERY budget calculation must sum credits through budgetCreditTotal.
+// Whether a credit adds to the period's budget. Income and transfers in (both retired) were
+// recorded for the review and the export but weren't spending money handed back, so they don't.
+// Everything else — and every credit logged before kinds existed — counts.
+// EVERY budget calculation must sum credits through budgetCreditTotal.
 const NON_BUDGET_CREDIT_KINDS = ["income", "transfer"];
 const creditCountsToBudget = (c) => !!c && !NON_BUDGET_CREDIT_KINDS.includes(c.kind);
-// A credit can be linked to the Owed items it pays back (`repays`: entry ids, `repaysAmount`: their
-// total at the time of linking). That part was never your money — the "not yours" half of a split,
-// or a work expense — and it never came off your budget, so it must not be added back on. Only the
-// remainder, if a friend rounded up, counts. Unlinked credits are unaffected.
+// A credit can be linked to the Owed items it pays back (`repays`: entry ids). Those were never
+// your money — the "not yours" half of a split, or a work expense — and never came off your budget,
+// so a payment for them must not be added back on. `repaysAmount` is how much of the credit that
+// covers: since December 2026 linking stores the WHOLE credit (repayFieldsFor), so a linked credit
+// adds nothing to the budget, whatever the amounts. Links made before then stored the items' total,
+// and keep counting any remainder (a friend rounding up) so no past figure moves.
 const creditBudgetAmount = (c) => !creditCountsToBudget(c) ? 0
     : Math.max(0, (c.amount || 0) - Math.min(c.amount || 0, c.repaysAmount || 0));
 const budgetCreditTotal = (credits) => (credits || []).reduce((s, c) => s + creditBudgetAmount(c), 0);
+// What saving a credit stores about the Owed items ticked on it: the ids, for reference, and the
+// whole amount as paid back once anything is ticked. Amounts aren't matched up on purpose: one
+// housemate's payment might cover two bills, or two payments one bill.
+const repayFieldsFor = (amount, ids) => {
+    const repays = [...(ids || [])];
+    return { repays, repaysAmount: repays.length ? Math.round((amount || 0) * 100) / 100 : 0 };
+};
 // The small grey tag on a credit's row: why some or all of it doesn't add to the budget.
 const creditBadge = (c) => (c && c.repaysAmount > 0) ? "paid back" : (!creditCountsToBudget(c) ? "not in budget" : null);
 // Kinds of money in that can be someone paying you back, so the editor offers the Owed list.
-const REPAYMENT_CREDIT_KINDS = ["refund", "transfer", "other"];
+// (An older credit already ticked against Owed items keeps its list whatever its kind.)
+const REPAYMENT_CREDIT_KINDS = ["refund"];
+// How far apart two payments can be and still both tick the same Owed item, for a shared bill
+// repaid by more than one person. Past this, an item already paid back stops being offered, so
+// the list stays short.
+const REPAY_SHARED_WINDOW_DAYS = 31;
 // Money moved between your own accounts — Lloyds to T212, Lloyds to Amex to clear the bill. Never
 // spending, never income, and never touches the budget. Stored per period in `moves`:
 // { id, amount, from, to, purpose, comesOut?, label, day, weekIndex, date, order }. `from` and `to`
@@ -1150,12 +1174,12 @@ const HELP_TOPICS = [
     ["The pay period", "SpendTracker follows your pay cycle, not the calendar month. A period runs from your last payday up to the day before your next one, and switches over automatically the moment payday arrives. Set your payday rule in Settings — last working day, last Friday, last calendar day, or a fixed date. The month label at the top names the period you're currently spending in."],
     ["Weekly budgets & rollover", "Your monthly budget is split into weekly allowances. If you go over in a week, the difference is spread across the days of every week you have left, so a single big week doesn't all land on the next one and a short week gives up proportionally less than a full one. Overspend in the final week has nowhere left to spread, so it just shows as over. Fixed costs come off the weekly rate first, which is what keeps the weeks adding up to the same pot your remaining figure is measured against."],
     ["The “per day” figures", "On the current week you'll see two per-day numbers: how much you can spend each remaining day to stay inside this week, and the same across the rest of the whole period. They turn red as they get tight."],
-    ["Logging: cards & types", "Tap ＋ (or “Log spend”) to record spending. Pick the card, then a type — Personal counts against your budget, Work is reimbursable and kept separate, Credit is money coming in, and Split is for shared payments. A credit also asks what it was, starting on Refund / paid back. Refunds, gifts and interest add to your budget as before; income and transfers in are recorded for your review but don't. Amounts type in pence: the display fills from the right, so tapping 1-2-5-0 gives £12.50. You can log to any day of the period, not just today — the day picker sits above the keypad, and ‹ › step between weeks. Add a description if you want one, and you'll be asked for a category after saving. Tap any logged item to edit it. The ＋ button at the bottom-left logs to today from any tab."],
+    ["Logging: cards & types", "Tap ＋ (or “Log spend”) to record spending. Pick the card, then a type — Personal counts against your budget, Work is reimbursable and kept separate, Credit is money coming in, and Split is for shared payments. A credit also asks what it was: Refund / repaid (the default) or Gift / windfall. Both add to your budget, except a payment you tick against your Owed list, which doesn't. Money between your own accounts is a Move, not a credit. Amounts type in pence: the display fills from the right, so tapping 1-2-5-0 gives £12.50. You can log to any day of the period, not just today — the day picker sits above the keypad, and ‹ › step between weeks. Add a description if you want one, and you'll be asked for a category after saving. Tap any logged item to edit it. The ＋ button at the bottom-left logs to today from any tab."],
     ["Splitting a payment", "Choose Split, enter the full amount you paid, then enter just the part that isn't yours — a friend's share, or a work expense. Your share counts against your budget; the rest is set aside and doesn't. Both halves stay linked, so tapping either opens the whole split in one editor, and reconciliation treats it as the single card transaction it really was."],
     ["Spending categories", "Categories say what a spend was for — Groceries, Transport, and so on. Pick one when you log, or from the prompt straight after saving. Only personal spending carries a category, since that's what's being budgeted. In Edit mode on the week log you can categorise a run of spends at once. The Summary tab totals your spending by category, and you can tap into any of them. Make your own in Settings → Customisation: name, colour and icon, up to 24, drag to reorder. Each category also says whether it counts as Housing, Essentials or Discretionary — set once there, never asked when logging — and the spreadsheet export carries that on every row."],
     ["Pinned costs", "Pins are fixed, recurring costs — rent, subscriptions, a gym. They count against the period's budget automatically without logging them each time, and carry across periods. Give a pin a Daily, Weekly or Monthly frequency and it's dropped straight into the right day of the log, counting against that week; leave it as One-off and it's a flat cost for the whole period instead. Any single occurrence can be skipped, moved to another week, reordered, or given a different amount without disturbing the others — useful when one month's bill comes in higher. Mark a pin Work or Split to keep it out of your personal total. A new pin starts on a date you choose — that's its first payment, and it repeats on the same day after that — so it's never added to days already behind you. You can also give it an end date, after which it stops."],
     ["Editing and tidying a week", "Tap Edit on a week to select several items at once and delete them, move them to another week, or give them all a category. Outside Edit mode you can drag an item to reorder it, and dragging it across a day heading files it under that day. The card chips at the top filter the week down to one card. Deleted something by mistake? Undo appears straight after, and it puts back both halves of a split or a skipped pinned cost."],
-    ["Owed", "Two kinds of spend leave your card without ever coming off your budget: the other half of a split, and work expenses. The Owed tab lists them so you can see what you are still owed, and tick each one off when you are paid back. Work expenses have a step in between: tap Claim (or Mark claimed… for a batch) when you submit the claim, so you can tell what is waiting on payroll from what you have not claimed yet. Ticking only records that it happened — your remaining figure will not move, because the money never came off it. If you'd rather log the payment as money in (say, to match a bank statement), choose what it pays back under “Is someone paying you back?” when you log it: those items are ticked off for you, and that part of the money doesn't add to your budget, since it never came out of it. Only the last 12 periods are kept, so anything outstanding for six or more is flagged."],
+    ["Owed", "Two kinds of spend leave your card without ever coming off your budget: the other half of a split, and work expenses. The Owed tab lists them so you can see what you are still owed, and tick each one off when you are paid back. Work expenses have a step in between: tap Claim (or Mark claimed… for a batch) when you submit the claim, so you can tell what is waiting on payroll from what you have not claimed yet. Ticking only records that it happened — your remaining figure will not move, because the money never came off it. If you'd rather log the payment as money in (say, to match a bank statement), tick what it pays back under “Is someone paying you back?” when you log it: those items are ticked off for you, and the payment doesn't add to your budget, since that money never came out of it. The amounts don't need to match, and a bill two people paid you back for can be ticked on both payments. Only the last 12 periods are kept, so anything outstanding for six or more is flagged."],
     ["Gross vs net", "Gross is what actually hit your cards — it's the figure your bank statement shows, because work expenses and the full amount of a split are charged in full and paid back separately. Net is the part that was genuinely yours, and that's what your budget measures. Work plus the not-yours half of splits makes up the reimbursable difference between them. Credits sit below that sum rather than inside it: money coming in isn't spending undone. The Summary tab shows all of it, and each line opens the transactions behind it."],
     ["Moving money between accounts", "Choose Move on the ＋ sheet to record money going between your own accounts — Lloyds to Trading 212, or Lloyds to Amex to clear the bill. Pick where it came from, where it went and what it's for (saving, rent, card bill, holiday, bonus, reserve). A move isn't spending and never touches your budget. Moves are listed on the Savings tab, where a move into an account set as Savings in Customisation counts as saved — next to the leftover budget, which is what you could have saved. They go into every export, so a month-end review can see what's set aside for what."],
     ["Trading 212 and other accounts for moves", "Some accounts hold money rather than pay for things — Trading 212, a savings pot. They live under Accounts for moves in Settings → Customisation, not with your payment types, so they only appear when you choose Move. When you move money into one, tick Coming back out later if it's only parked there (next month's rent, a holiday you've booked). When you move set-aside money back out, tick it again. The Summary tab's Waiting to come out card adds up what's still there to come out, across every period, with anything that was already there before you started logging moves (set that once in Customisation). It only knows what you've logged, so it isn't the account's balance: interest and price moves aren't in it."],
@@ -1306,16 +1330,25 @@ function owedItems(state) {
 const OWED_STALE_PERIODS = 6;
 // What linking credit `creditId` to the Owed entries in `repays` changes: each listed item not yet
 // settled is ticked off on `day` and marked as settled by that credit; each item that credit had
-// settled but is no longer listed is unticked. Items ticked by hand (no settledBy) or settled by a
-// different credit are never touched. Returns [{ row, next }] — the caller writes them.
-function repaymentSyncUpdates(rows, creditId, repays, day) {
+// settled but is no longer listed is unticked — unless another credit in `others` still ticks it
+// (a shared bill two people paid), in which case it stays paid and passes to that one. Items ticked
+// by hand (no settledBy) or settled by a different credit are never touched. `others` is every
+// credit in the account ({ id, day, repays }); this credit's own entry in it is ignored, since it
+// may be the old version. Returns [{ row, next }] — the caller writes them.
+function repaymentSyncUpdates(rows, creditId, repays, day, others) {
     const want = new Set(repays || []);
+    const otherPayer = (itemId) => (others || []).find(c => c && c.id !== creditId && (c.repays || []).includes(itemId));
     const out = [];
     (rows || []).forEach(r => {
         const e = r.entry;
         if (want.has(e.id) && !e.settledOn)
             out.push({ row: r, next: { ...e, settledOn: day, settledBy: creditId } });
         else if (!want.has(e.id) && e.settledBy === creditId) {
+            const o = otherPayer(e.id);
+            if (o) {
+                out.push({ row: r, next: { ...e, settledOn: o.day || e.settledOn, settledBy: o.id } });
+                return;
+            }
             const next = { ...e };
             delete next.settledOn;
             delete next.settledBy;
@@ -1324,6 +1357,19 @@ function repaymentSyncUpdates(rows, creditId, repays, day) {
     });
     return out;
 }
+// Which Owed items the money-in sheet offers to tick, newest first: everything still outstanding,
+// whatever this credit already ticks, and items another payment paid back within a month of `day`,
+// so a bill two housemates paid you back for can be ticked on both payments.
+function repayOptionsFor(rows, credit, day) {
+    const mine = new Set((credit && credit.repays) || []);
+    const near = (d) => !!(d && day) && Math.abs(dayKeyToDate(d) - dayKeyToDate(day)) <= REPAY_SHARED_WINDOW_DAYS * 86400000;
+    return (rows || [])
+        .filter(r => !r.settled || mine.has(r.entry.id) || (credit && r.entry.settledBy === credit.id) || (!!r.entry.settledBy && near(r.entry.settledOn)))
+        .sort((a, b) => ((b.entry.day || "") < (a.entry.day || "") ? -1 : (b.entry.day || "") > (a.entry.day || "") ? 1 : 0));
+}
+// Every credit in the account, live period and archives, for working out who else paid an item.
+const allCredits = (state) => [...((state && state.credits) || []),
+    ...((state && state.monthHistory) || []).flatMap(m => m.credits || [])];
 function owedTotals(rows) {
     const out = rows.filter(r => !r.settled);
     const sum = (k) => out.filter(r => r.kind === k).reduce((s, r) => s + (r.entry.amount || 0), 0);
@@ -1640,7 +1686,7 @@ function App() {
     // A credit linked to Owed items (see creditBudgetAmount) ticks them off as paid back on the
     // credit's own day, and unticks them again if the link is removed or the credit deleted.
     function syncRepayments(creditId, repays, day) {
-        repaymentSyncUpdates(owedRows, creditId, repays, day || dayKey(londonNow())).forEach(u => writeOwedEntry(u.row, u.next));
+        repaymentSyncUpdates(owedRows, creditId, repays, day || dayKey(londonNow()), allCredits(state)).forEach(u => writeOwedEntry(u.row, u.next));
     }
     // Claims are repaid in batches — a friend clearing a run of dinners, a work claim paid in one
     // go — so settling one row at a time is the tedious path, not the main one.
@@ -3087,15 +3133,19 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
     const [moveComesOut, setMoveComesOut] = useState(false);
     const isMoveAccount = (id) => MOVE_ACCOUNTS.some(a => a.id === id);
     const moveTouchesAccount = isMoveAccount(method) || isMoveAccount(moveTo);
-    const repayOptions = (owedRows || [])
-        .filter(r => !r.settled || (editCredit && r.entry.settledBy === editCredit.id))
-        .sort((a, b) => ((b.entry.day || "") < (a.entry.day || "") ? -1 : (b.entry.day || "") > (a.entry.day || "") ? 1 : 0));
-    const offersRepay = REPAYMENT_CREDIT_KINDS.includes(creditKind) && repayOptions.length > 0;
-    // What gets stored on the credit: only ids still on offer, and their total at the time of linking.
+    const repayOptions = repayOptionsFor(owedRows, editCredit, (editCredit && editCredit.day) || selectedDay);
+    // An older credit already ticked against Owed items keeps its list, whatever its (retired) kind,
+    // so opening and saving it can't silently untick them.
+    const alreadyLinked = !!(editCredit && editCredit.repays && editCredit.repays.length);
+    const offersRepay = repayOptions.length > 0 &&
+        (REPAYMENT_CREDIT_KINDS.includes(creditKind) || (alreadyLinked && creditKind === editCredit.kind));
+    // The kind chips: the two on offer, plus an older credit's own retired kind so it isn't lost.
+    const retiredKind = editCredit && RETIRED_CREDIT_KINDS.find(k => k.id === editCredit.kind);
+    const kindChoices = retiredKind ? [...CREDIT_KINDS, retiredKind] : CREDIT_KINDS;
+    // What gets stored on the credit: only ids still on offer, and the whole amount as paid back.
     function repayFields() {
         const ids = offersRepay ? repays.filter(id => repayOptions.some(r => r.entry.id === id)) : [];
-        const total = repayOptions.filter(r => ids.includes(r.entry.id)).reduce((t, r) => t + (r.entry.amount || 0), 0);
-        return { repays: ids, repaysAmount: Math.round(total * 100) / 100 };
+        return repayFieldsFor(amount, ids);
     }
     const [type, setType] = useState(() => editCredit ? "credit" : (editEntry ? editEntry.type : ((prefill && prefill.type) || "personal")));
     const [note, setNote] = useState(() => editData ? (editData.label || "") : (splitRef ? (splitRef.label || "") : ((prefill && prefill.label) || "")));
@@ -3211,7 +3261,7 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
     }
     function resetAfterSave() {
         setCents(0);
-        setCreditKind("refund"); // every new credit starts on Refund / paid back, even mid-session
+        setCreditKind("refund"); // every new credit starts on Refund / repaid, even mid-session
         setNote("");
         setSplitStage(null);
         setSplitTotal(0);
@@ -3474,19 +3524,23 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
             React.createElement("div", { style: { fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5, marginBottom: 10 } }, "Money moved between your own accounts \u2014 not spending, and it doesn't touch your budget. Moves are listed on the Savings tab.")),
         type === "credit" && React.createElement(React.Fragment, null,
             React.createElement("div", { style: subheading }, "What is it?"),
-            React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: 6, marginBottom: (creditKind === "income" || creditKind === "transfer") ? 6 : 10 } }, CREDIT_KINDS.map(k => {
+            React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: 6, marginBottom: retiredKind && creditKind === retiredKind.id ? 6 : 10 } }, kindChoices.map(k => {
                 const on = creditKind === k.id;
                 return React.createElement("button", { key: k.id, "aria-pressed": on, onClick: () => setCreditKind(k.id), style: { flex: "1 1 auto", background: on ? "var(--surface-2)" : "var(--surface)", border: `1px solid ${on ? "#22c55e" : "var(--border)"}`, borderRadius: 8, color: on ? "#22c55e" : "var(--text-muted)", padding: "6px 8px", fontSize: 12, fontWeight: on ? 600 : 400, cursor: "pointer" } }, k.label);
             })),
-            (creditKind === "income" || creditKind === "transfer") && (React.createElement("div", { style: { fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5, marginBottom: 10 } }, "Recorded for your review, but it won't add to what you can spend this period.")),
+            retiredKind && creditKind === retiredKind.id && (React.createElement("div", { style: { fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5, marginBottom: 10 } },
+                "An older type that's no longer offered, kept so past figures don't change.",
+                NON_BUDGET_CREDIT_KINDS.includes(retiredKind.id) ? " It doesn't add to what you can spend." : "",
+                " Switch to Refund / repaid or Gift / windfall if you like.")),
             offersRepay && (() => {
                 const picked = repayOptions.filter(r => repays.includes(r.entry.id));
-                const pickedTotal = picked.reduce((t, r) => t + (r.entry.amount || 0), 0);
                 return (React.createElement("div", { style: { marginBottom: 10 } },
                     React.createElement("div", { style: subheading }, "Is someone paying you back?"),
-                    React.createElement("div", { style: { fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5, marginBottom: 6 } }, "Tick what this pays back from your Owed list. Those are marked paid, and that part doesn't add to your budget \u2014 it never came out of it."),
+                    React.createElement("div", { style: { fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5, marginBottom: 6 } }, "Tick anything from your Owed list this pays back \u2014 the amounts don't need to match. Ticked items are marked paid, and this payment won't add to your budget, since that money never came out of it. Leave it unticked for a refund of your own spending."),
                     React.createElement("div", { style: { maxHeight: 180, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 8 } }, repayOptions.map(r => {
                         const on = repays.includes(r.entry.id);
+                        // Already paid back by a different payment: still tickable, for a shared bill.
+                        const otherPaid = r.settled && !(editCredit && r.entry.settledBy === editCredit.id);
                         return (React.createElement("label", { key: r.entry.id, style: { display: "flex", alignItems: "center", gap: 8, padding: "7px 10px", fontSize: 12, color: "var(--text-body)", cursor: "pointer", borderBottom: "1px solid var(--border)" } },
                             React.createElement("input", { type: "checkbox", checked: on, onChange: () => setRepays(on ? repays.filter(id => id !== r.entry.id) : [...repays, r.entry.id]) }),
                             React.createElement("span", { style: { flex: 1 } },
@@ -3495,14 +3549,14 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
                                 React.createElement("span", { style: { color: "var(--text-muted)" } },
                                     "\u00B7 ",
                                     r.kind === "work" ? "work" : "split",
-                                    r.entry.day ? " · " + dayKeyLabel(r.entry.day) : "")),
+                                    r.entry.day ? " · " + dayKeyLabel(r.entry.day) : "",
+                                    otherPaid ? " · ticked on another payment" : "")),
                             React.createElement("span", { style: { fontWeight: 600 } }, fmt(r.entry.amount))));
                     })),
                     picked.length > 0 && (React.createElement("div", { style: { fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5, marginTop: 6 } },
-                        fmt(Math.min(pickedTotal, amount)),
-                        " of this is paid back",
-                        amount > pickedTotal ? `; the other ${fmt(amount - pickedTotal)} adds to your budget` : "",
-                        "."))));
+                        "Paid back \u2014 none of this ",
+                        fmt(amount),
+                        " adds to your budget."))));
             })()),
         isEdit && !editCredit && !isSplitEdit && type === "personal" && (React.createElement(React.Fragment, null,
             React.createElement("div", { style: subheading }, "Category"),
@@ -4197,16 +4251,18 @@ function paydayRuleLabel(d) {
 //     Nothing stored is changed; the estimate exists only in the export.
 //   • cardAccount / accountType — which real account the card is, from Customisation (see
 //     methodKindOf). Blank until set, except the built-in Amex (credit-card) and Cash (cash).
-//   • creditKind — for incoming money: refund / income / transfer / interest / gift / other, or
-//     "unspecified" for a credit logged before kinds existed. Blank on spending rows.
+//   • creditKind — for incoming money: refund or gift; older credits may also say income /
+//     transfer / interest / other (no longer offered), or "unspecified" for a credit logged before
+//     kinds existed. Blank on spending rows.
 //   • claimStatus / claimedOn — a work expense's stage: "not claimed", "claimed" (with the date it
 //     was marked claimed on the Owed tab) or "paid" (settledOn). Blank for anything not a work claim.
 //   • postedDate — the day the statement shows it reaching the card (see postedDateOps), blank until
 //     a statement has matched it. `date` stays the day you logged it, which is what decides
 //     `loggingPeriod`; this is what lines a row up with a card statement.
 //   • repaysAmount / repays — on money in: how much of it paid back Owed items (splits, work), and
-//     those items' ids. That part is not in the budget. On a paid-back item, settledBy is the id of
-//     the credit that paid it, blank when it was ticked off by hand.
+//     those items' ids. That part is not in the budget; for anything linked since December 2026 it
+//     is the whole credit. On a paid-back item, settledBy is the id of the credit that paid it (the
+//     first, when two payments paid one item), blank when it was ticked off by hand.
 //   • moveTo / moveToAccountType / movePurpose — on a move between your own accounts (direction
 //     "move", type "move"): where the money went, that account's kind, and what it was for. `card`
 //     is where it came from — a payment type or an account for moves (Trading 212). A move is
@@ -4443,8 +4499,8 @@ function ukTaxYearRange(today, offset) {
 // included), which is the figure a card statement shows. Money in is by kind, with the part of a
 // credit that paid back Owed items pulled out on its own. Scheduled payments that haven't happened
 // yet are left out, as the export leaves them out by default.
-const CREDIT_KIND_ORDER = ["income", "transfer", "gift", "refund", "interest", "other", "unspecified"];
-const CREDIT_KIND_LABEL = { ...Object.fromEntries(CREDIT_KINDS.map(k => [k.id, k.label])), unspecified: "Unspecified" };
+const CREDIT_KIND_ORDER = ["refund", "gift", "interest", "other", "income", "transfer", "unspecified"];
+const CREDIT_KIND_LABEL = { ...Object.fromEntries([...CREDIT_KINDS, ...RETIRED_CREDIT_KINDS].map(k => [k.id, k.label])), unspecified: "Unspecified" };
 function financeTrackerFigures(state, periodStart, label) {
     if (!periodStart && !label)
         return null;

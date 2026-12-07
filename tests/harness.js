@@ -27,6 +27,7 @@ const EXPORTS = [
   "EXPORT_VERSION", "SPEND_GROUPS", "categoryGroupOf", "ACCOUNT_KINDS", "methodKindOf", "CREDIT_KINDS", "creditCountsToBudget", "budgetCreditTotal",
   "creditBudgetAmount", "repaymentSyncUpdates", "postedDateOps", "financeTrackerFigures", "applyReconPinOp", "periodHasRecordedActivity", "moveTotals", "MOVE_PURPOSES",
   "DEFAULT_MOVE_ACCOUNTS", "moveAccountList", "waitingToComeOut", "comesOutNote", "usedAccountIds",
+  "RETIRED_CREDIT_KINDS", "REPAYMENT_CREDIT_KINDS", "repayFieldsFor", "repayOptionsFor", "allCredits", "creditBadge",
 ];
 
 function loadApp() {
