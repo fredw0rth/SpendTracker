@@ -100,20 +100,22 @@ const REPAY_SHARED_WINDOW_DAYS = 31;
 // spending, never income, and never touches the budget. Stored per period in `moves`:
 // { id, amount, from, to, purpose, comesOut?, label, day, weekIndex, date, order }. `from` and `to`
 // are account ids: a payment type (state.methods) or an account for moves (state.moveAccounts).
-// `purpose` says what the money is now set aside for. `comesOut` is the tick on the logging sheet:
-// on a move INTO an account for moves it means "this is coming back out later"; on a move OUT of one
-// it means "this is set-aside money coming out" (see waitingToComeOut).
+// `purpose` says what the money is now set aside for. `comesOut` was a "coming back out later" tick
+// on the logging sheet (November 2026); it's no longer offered, since rent and card-bill money mostly
+// isn't moved through SpendTracker, but older moves keep it, and it still keeps them out of saving.
 //
 // Accounts for moves are where money sits rather than gets spent — Trading 212, a savings pot. They
 // are kept apart from payment types on purpose, so they never appear when logging a spend, a credit
 // or a split, never on a statement or the By card list, and only ever under Move. Each is
-// { id, name, color, kind, startAside, startNote }: `kind` as a payment type's (see ACCOUNT_KINDS),
-// `startAside` the money already there, to come out later, from before its moves were logged, and
-// `startNote` a few words on what that money is for.
+// { id, name, color, kind, balance?, balanceOn?, held }: `kind` as a payment type's (see
+// ACCOUNT_KINDS); `balance` the cash in it as you last entered it and `balanceOn` that day's key;
+// `held` the money in it that isn't yours to keep, each { id, label, amount, on } — `on` while it's
+// still sitting there, off once it has gone out (and back on when it's back next month). See
+// cashBuffer, and normalizeMoveAccount for how the older `startAside` / `startNote` carry over.
 // New and existing accounts start with Trading 212; once the list exists it is left as the user
 // keeps it, so deleting Trading 212 doesn't bring it back.
 const DEFAULT_MOVE_ACCOUNTS = [
-    { id: "trading212", name: "Trading 212", color: "#0ea5e9", kind: "savings", startAside: 0 },
+    { id: "trading212", name: "Trading 212", color: "#0ea5e9", kind: "savings", held: [] },
 ];
 const MAX_MOVE_ACCOUNTS = 8;
 // Every account a move can name: payment types and accounts for moves, for turning a move's ids
@@ -133,8 +135,8 @@ const MOVE_PURPOSES = [
 const MOVE_PURPOSE_LABEL = Object.fromEntries(MOVE_PURPOSES.map(p => [p.id, p.label]));
 // A period's moves in summary. "Saved" is money that went INTO an account whose kind is Savings (set
 // in Customisation) less money that came back out of one; a move between two non-savings accounts
-// (paying off a card) saves nothing. A move ticked as coming back out (`comesOut`) isn't saving
-// either way: parking next month's rent in Trading 212 and taking it out again saves nothing.
+// (paying off a card) saves nothing. An older move ticked as coming back out (`comesOut`, no longer
+// offered) isn't saving either way: parking rent in Trading 212 and taking it out again saves nothing.
 // `byPurpose` totals every move by what it was for. `accounts` is every account a move can name
 // (see moveAccountList); a plain list of payment types works too.
 function moveTotals(moves, accounts) {
@@ -155,36 +157,48 @@ function moveTotals(moves, accounts) {
     return { intoSavings: r(intoSavings), outOfSavings: r(outOfSavings), netSaved: r(intoSavings - outOfSavings),
         byPurpose: Object.fromEntries(Object.entries(byPurpose).map(([k, v]) => [k, r(v)])), count: (moves || []).length };
 }
-// Money sitting in each account for moves that is due to come back out, across every period (live
-// and archived) — not just the one on screen, since rent parked in October still has to come out
-// in November. For each account: what was already there (`startAside`, set in Customisation), plus
-// ticked moves in, less ticked moves out. Unticked moves don't count: that money is staying put.
-// Only what's been logged is known, so this is never the account's balance — interest, price moves
-// and anything moved without logging it all sit outside it.
-function waitingToComeOut(state) {
-    const accounts = (state && state.moveAccounts) || [];
-    const allMoves = [...((state && state.moves) || []),
-        ...(((state && state.monthHistory) || []).flatMap(p => p.moves || []))].filter(m => m && m.comesOut);
-    const r = (n) => Math.round(n * 100) / 100;
-    const rows = accounts.map(acc => {
-        const into = allMoves.filter(m => m.to === acc.id && m.from !== acc.id);
-        const out = allMoves.filter(m => m.from === acc.id && m.to !== acc.id);
-        const sum = (list) => list.reduce((t, m) => t + (m.amount || 0), 0);
-        const byPurpose = {};
-        into.forEach(m => { const p = m.purpose || "other"; byPurpose[p] = (byPurpose[p] || 0) + (m.amount || 0); });
-        const start = Number(acc.startAside) || 0;
-        const movedIn = sum(into), takenOut = sum(out);
-        return {
-            account: acc, start: r(start), movedIn: r(movedIn), takenOut: r(takenOut),
-            byPurpose: Object.fromEntries(Object.entries(byPurpose).map(([k, v]) => [k, r(v)])),
-            waiting: r(start + movedIn - takenOut),
-            count: into.length + out.length,
-        };
-    });
-    return { rows, total: r(rows.reduce((t, x) => t + x.waiting, 0)) };
+// "£1,234.50", "1234.5" or "" → a number of pounds (0 for blank), or null when it isn't one.
+const parsePounds = (v) => {
+    const t = String(v == null ? "" : v).replace(/[£,\s]/g, "");
+    if (t === "")
+        return 0;
+    const n = Number(t);
+    return isFinite(n) ? Math.round(n * 100) / 100 : null;
+};
+// An account for moves as stored now. Before December 2026 an account carried `startAside` (money
+// already there, to come out) and `startNote` (what for); that becomes its first held line, ticked,
+// so the figure isn't lost. Accounts that already have a `held` list are left as they are.
+function normalizeMoveAccount(a) {
+    if (!a || typeof a !== "object")
+        return a;
+    const { startAside, startNote, ...rest } = a;
+    const start = Number(startAside) || 0;
+    const held = Array.isArray(a.held) ? a.held
+        : start > 0 ? [{ id: "start", label: String(startNote || "").trim() || "Already there", amount: Math.round(start * 100) / 100, on: true }]
+            : [];
+    return { ...rest, held };
 }
-// The few words a ticked move gets wherever it's listed: going in, it's coming back out later; coming
-// out, it's set-aside money leaving. Blank for an unticked move.
+// An entered balance older than this is flagged on the Summary tab as due an update.
+const BALANCE_STALE_DAYS = 14;
+// An account for moves as a cash buffer: the balance you last entered, less the lines still ticked
+// as held to come out (rent waiting to go, last month's card bill). Wholly manual — logged moves
+// don't adjust it — because most of what changes the balance (interest, pie top-ups, rent going out)
+// isn't logged in SpendTracker, and a figure half-adjusted by the few moves that are would mislead.
+// `today` is a dayKey, for how old the balance is.
+function cashBuffer(acc, today) {
+    const r = (n) => Math.round(n * 100) / 100;
+    const hasBalance = !!acc && typeof acc.balance === "number" && isFinite(acc.balance);
+    const held = ((acc && acc.held) || []).filter(h => h && h.on).reduce((t, h) => t + (Number(h.amount) || 0), 0);
+    const daysOld = hasBalance && acc.balanceOn && today
+        ? Math.max(0, Math.round((dayKeyToDate(today) - dayKeyToDate(acc.balanceOn)) / 86400000)) : null;
+    return {
+        hasBalance, balance: hasBalance ? r(acc.balance) : null, held: r(held),
+        buffer: hasBalance ? r(acc.balance - held) : null,
+        daysOld, stale: daysOld !== null && daysOld > BALANCE_STALE_DAYS,
+    };
+}
+// The few words an older ticked move (`comesOut`) gets wherever it's listed: going in, it's coming
+// back out later; coming out, it's set-aside money leaving. Blank for everything else.
 function comesOutNote(m, moveAccounts) {
     if (!m || !m.comesOut)
         return "";
@@ -778,7 +792,7 @@ function normalizeState(s) {
         moves: src.moves || [],
         // A missing list means an account from before accounts for moves existed: it gets Trading 212.
         // An empty list is a choice (every one deleted) and is kept.
-        moveAccounts: Array.isArray(src.moveAccounts) ? src.moveAccounts : DEFAULT_MOVE_ACCOUNTS,
+        moveAccounts: Array.isArray(src.moveAccounts) ? src.moveAccounts.map(normalizeMoveAccount) : DEFAULT_MOVE_ACCOUNTS,
         monthHistory: src.monthHistory || [],
         statements: src.statements || [],
     };
@@ -1182,7 +1196,7 @@ const HELP_TOPICS = [
     ["Owed", "Two kinds of spend leave your card without ever coming off your budget: the other half of a split, and work expenses. The Owed tab lists them so you can see what you are still owed, and tick each one off when you are paid back. Work expenses have a step in between: tap Claim (or Mark claimed… for a batch) when you submit the claim, so you can tell what is waiting on payroll from what you have not claimed yet. Ticking only records that it happened — your remaining figure will not move, because the money never came off it. If you'd rather log the payment as money in (say, to match a bank statement), tick what it pays back under “Is someone paying you back?” when you log it: those items are ticked off for you, and the payment doesn't add to your budget, since that money never came out of it. The amounts don't need to match, and a bill two people paid you back for can be ticked on both payments. Only the last 12 periods are kept, so anything outstanding for six or more is flagged."],
     ["Gross vs net", "Gross is what actually hit your cards — it's the figure your bank statement shows, because work expenses and the full amount of a split are charged in full and paid back separately. Net is the part that was genuinely yours, and that's what your budget measures. Work plus the not-yours half of splits makes up the reimbursable difference between them. Credits sit below that sum rather than inside it: money coming in isn't spending undone. The Summary tab shows all of it, and each line opens the transactions behind it."],
     ["Moving money between accounts", "Choose Move on the ＋ sheet to record money going between your own accounts — Lloyds to Trading 212, or Lloyds to Amex to clear the bill. Pick where it came from, where it went and what it's for (saving, rent, card bill, holiday, bonus, reserve). A move isn't spending and never touches your budget. Moves are listed on the Savings tab, where a move into an account set as Savings in Customisation counts as saved — next to the leftover budget, which is what you could have saved. They go into every export, so a month-end review can see what's set aside for what."],
-    ["Trading 212 and other accounts for moves", "Some accounts hold money rather than pay for things — Trading 212, a savings pot. They live under Accounts for moves in Settings → Customisation, not with your payment types, so they only appear when you choose Move. When you move money into one, tick Coming back out later if it's only parked there (next month's rent, a holiday you've booked). When you move set-aside money back out, tick it again. The Summary tab's Waiting to come out card adds up what's still there to come out, across every period, with anything that was already there before you started logging moves (set that once in Customisation). It only knows what you've logged, so it isn't the account's balance: interest and price moves aren't in it."],
+    ["Trading 212 and other accounts for moves", "Some accounts hold money rather than pay for things — Trading 212, a savings pot. They live under Accounts for moves in Settings → Customisation, not with your payment types, so they only appear when you choose Move. Each gets a cash card on the Summary tab. Tap Update now and then to type in the cash balance (cash only, not investments): it's dated that day, and the date turns amber after two weeks. Under Held to come out, list money sitting there that isn't yours to keep, such as rent waiting to go out or last month's card bill. Untick a line once that money has gone out, and tick it again when it's back next month, so there's nothing to retype. The real cash buffer is the balance less everything still ticked. Logged moves don't change any of it: it's simply what you last entered."],
     ["Savings", "When a period ends, whatever budget you had left is banked on the Savings tab. The current period isn't counted until it finishes — so a brand-new month shows £0 saved until it rolls over — and the list shows each completed period's leftover, worked out against that period's own budget rather than today's."],
     ["The Summary tab", "The period at a glance: what's left, gross vs net, a per-card breakdown that matches each card's own statement, spending by category, a week-by-week breakdown you can tap to jump to, your largest spends (individually or added up by name), and how much of your spending came from pinned costs rather than logged ones. Almost everything on it opens the transactions behind it."],
     ["Checking against your statement", "The Summary tab has a ⇄ Reconcile button. Export the CSV from your bank or card provider, upload it there, and SpendTracker cross-references it with everything you've logged — across the current period and finished ones, since a card statement rarely lines up with a payday. When a spend matches the statement exactly, the date it reached your card is noted for the export — the day you logged it still decides which week and pay period it counts in. It separates what's on the statement but never logged, amounts that don't match, things you logged that aren't on the statement, and everything that lines up. Matching goes on date and amount, not on the name, because your note to yourself (“Lunch”) never matches what your bank writes. Card payments, transfers and salary are recognised and skipped. Nothing is changed until you save it, the file never leaves your phone, and each card's statement is remembered so you don't re-upload it."],
@@ -1641,10 +1655,6 @@ function App() {
         return res;
     };
     const methodTotals = byMethod(personalEntries, effectiveData.pins.filter(p => p.type !== "business" && p.type !== "excluded"));
-    // Account-wide, from live state rather than the period on screen: money parked in October is still
-    // waiting to come out when October is viewed later, and after it has gone.
-    const waiting = waitingToComeOut(state);
-    const waitingByAccount = Object.fromEntries(waiting.rows.map(w => [w.account.id, w.waiting]));
     const rebalancedBudgets = getRebalancedBudgets(weeks, effectiveData.entries, spendableWeekly, effectiveData.credits);
     const currentWeekBudget = currentWeekObj ? ((_a = rebalancedBudgets[currentWeekObj.index]) !== null && _a !== void 0 ? _a : spendableWeekly) : spendableWeekly;
     const currentWeekSpent = currentWeekObj ? effectiveData.entries.filter(e => e.weekIndex === currentWeekObj.index && e.type === "personal").reduce((s, e) => s + e.amount, 0) : 0;
@@ -2069,7 +2079,7 @@ function App() {
                                 " moved into savings")),
                         React.createElement("div", { style: { fontSize: 15, fontWeight: 700, color: r.saved >= 0 ? "#22c55e" : "#f87171" } }, signed(r.saved))))))));
         })(),
-        tab === "summary" && (React.createElement(SummaryView, { state: effectiveData, weeks: weeks, rebalancedBudgets: rebalancedBudgets, totalSpent: totalSpent, totalEntries: totalEntries, totalPinned: totalPinned, totalCredits: totalCredits, remaining: remaining, methodTotals: methodTotals, waiting: waiting, onExport: () => setShowExport(true), onReconcile: (methodId) => { setReconcileWith(methodId || null); setShowReconcile(true); }, statements: state.statements || [], onEditEntry: openEditEntry, onEditCredit: openEditCredit, onGoToWeek: (idx) => { setActiveWeek(idx); setTab("week"); } })),
+        tab === "summary" && (React.createElement(SummaryView, { state: effectiveData, weeks: weeks, rebalancedBudgets: rebalancedBudgets, totalSpent: totalSpent, totalEntries: totalEntries, totalPinned: totalPinned, totalCredits: totalCredits, remaining: remaining, methodTotals: methodTotals, moveAccounts: state.moveAccounts || [], onSaveMoveAccounts: (as) => dispatch({ type: "SETTINGS", patch: { moveAccounts: as } }), onExport: () => setShowExport(true), onReconcile: (methodId) => { setReconcileWith(methodId || null); setShowReconcile(true); }, statements: state.statements || [], onEditEntry: openEditEntry, onEditCredit: openEditCredit, onGoToWeek: (idx) => { setActiveWeek(idx); setTab("week"); } })),
         tab === "settings" && (React.createElement("div", { style: { padding: "12px 16px" } },
             React.createElement(HelpCard, { focus: helpNonce }),
             React.createElement("div", { style: S.settingsCard },
@@ -2189,7 +2199,7 @@ function App() {
                         ...(state.statements || []).filter(x => x.method !== st.method),
                         { method: st.method, rows: st.rows, from: st.span ? st.span.from : null, to: st.span ? st.span.to : null, savedAt: new Date().toISOString() },
                     ] } }), onForgetStatement: methodId => dispatch({ type: "SETTINGS", patch: { statements: (state.statements || []).filter(x => x.method !== methodId) } }), onStampPosted: ops => dispatch({ type: "RECONCILE_APPLY", ops }), onClose: () => { setShowReconcile(false); setReconcileWith(null); setReconTarget(undefined); } }),
-        (showEntryFor !== null || editTarget) && React.createElement(EntryModal, { weekIndex: editTarget ? editTarget.weekIndex : showEntryFor, weeks: weeks, edit: editTarget, defaultMethod: state.lastMethod || state.methods[0].id, categories: state.categories, categoryPrompt: state.categoryPrompt, descriptionPrompt: state.descriptionPrompt, owedRows: owedRows, onSaveMove: addMove, waitingByAccount: waitingByAccount, onAddCategory: cat => dispatch({ type: "SETTINGS", patch: { categories: [...state.categories, cat] } }), prefill: entryPrefill, onSave: addEntry, onSaveCredit: addCredit, onUpdate: updEntry, onUpdateCredit: updCredit, onDeleteEntry: delEntry, onClose: () => { setShowEntryFor(null); setEditTarget(null); setEntryPrefill(null); setReconTarget(undefined); } }),
+        (showEntryFor !== null || editTarget) && React.createElement(EntryModal, { weekIndex: editTarget ? editTarget.weekIndex : showEntryFor, weeks: weeks, edit: editTarget, defaultMethod: state.lastMethod || state.methods[0].id, categories: state.categories, categoryPrompt: state.categoryPrompt, descriptionPrompt: state.descriptionPrompt, owedRows: owedRows, onSaveMove: addMove, onAddCategory: cat => dispatch({ type: "SETTINGS", patch: { categories: [...state.categories, cat] } }), prefill: entryPrefill, onSave: addEntry, onSaveCredit: addCredit, onUpdate: updEntry, onUpdateCredit: updCredit, onDeleteEntry: delEntry, onClose: () => { setShowEntryFor(null); setEditTarget(null); setEntryPrefill(null); setReconTarget(undefined); } }),
         (showAddPin || editPin) && React.createElement(PinModal, { pin: editPin, categories: state.categories, onAddCategory: cat => dispatch({ type: "SETTINGS", patch: { categories: [...state.categories, cat] } }), onSave: pin => { if (editPin)
                 dispatch({ type: "UPD_PIN", pin });
             else
@@ -2838,27 +2848,19 @@ function PaymentMethodsSettingsCard({ state, dispatch }) {
 }
 // ─── Accounts for Moves Settings Card ─────────────────────────────────────────
 // Where money sits rather than gets spent (state.moveAccounts): Trading 212, a savings pot. Laid out
-// like the payment types card, plus the money already there to come out (`startAside`) and a few
-// words on what it's for (`startNote`), both read by the Summary tab's Waiting to come out card.
+// like the payment types card. The cash in each, and what's held to come out, is kept on the Summary
+// tab's cash card instead (see CashBufferCard), since it's updated far more often than this is.
 function MoveAccountsSettingsCard({ state, dispatch }) {
     const accounts = state.moveAccounts || [];
     const used = usedAccountIds(state);
     const setAccounts = (as) => dispatch({ type: "SETTINGS", patch: { moveAccounts: as } });
     const update = (id, patch) => setAccounts(accounts.map(a => a.id === id ? { ...a, ...patch } : a));
     const remove = (id) => setAccounts(accounts.filter(a => a.id !== id));
-    const add = () => setAccounts([...accounts, { id: genId(), name: "New account", color: "#0ea5e9", kind: "savings", startAside: 0 }]);
-    // "£1,234.50", "1234.5" or "" → a number of pounds, or null when it isn't one.
-    const parsePounds = (v) => {
-        const t = String(v).replace(/[£,\s]/g, "");
-        if (t === "")
-            return 0;
-        const n = Number(t);
-        return isFinite(n) ? Math.round(n * 100) / 100 : null;
-    };
+    const add = () => setAccounts([...accounts, { id: genId(), name: "New account", color: "#0ea5e9", kind: "savings", held: [] }]);
     const small = { ...S.input, marginBottom: 0, fontSize: 12, padding: "6px 8px" };
     return (React.createElement("div", { style: S.settingsCard },
         React.createElement("div", { style: { fontSize: 11, fontWeight: 600, color: "var(--text-secondary)", marginBottom: 10, textTransform: "uppercase" } }, "Accounts for moves"),
-        React.createElement("div", { style: { fontSize: 11, color: "var(--text-muted)", marginTop: -4, marginBottom: 10, lineHeight: 1.4 } }, "Where money sits rather than gets spent. These only appear when you choose Move, never as a payment type. Already there is money in the account before you started logging moves that still has to come out; it starts the Summary tab's Waiting to come out."),
+        React.createElement("div", { style: { fontSize: 11, color: "var(--text-muted)", marginTop: -4, marginBottom: 10, lineHeight: 1.4 } }, "Where money sits rather than gets spent. These only appear when you choose Move, never as a payment type. Each gets a cash card on the Summary tab, where you keep its balance up to date."),
         accounts.map(a => {
             const canDelete = !used.has(a.id);
             return (React.createElement("div", { key: a.id, style: { marginBottom: 12 } },
@@ -2871,18 +2873,10 @@ function MoveAccountsSettingsCard({ state, dispatch }) {
                     React.createElement("button", { onClick: () => { if (canDelete)
                             remove(a.id); }, disabled: !canDelete, title: canDelete ? "Remove" : "Moves name this account — can't remove", style: { ...S.iconBtn, color: canDelete ? "#ef4444" : "var(--border-strong)", cursor: canDelete ? "pointer" : "default", fontSize: 16, flexShrink: 0 } }, "\u2715")),
                 React.createElement("div", { style: { display: "flex", gap: 6, marginTop: 4, marginLeft: 42, alignItems: "center" } },
-                    React.createElement("span", { style: { fontSize: 11, color: "var(--text-secondary)", flexShrink: 0 } }, "Already there \u00A3"),
-                    React.createElement("input", { key: `astart-${a.id}-${a.startAside || 0}`, defaultValue: a.startAside ? Number(a.startAside).toFixed(2) : "", inputMode: "decimal", placeholder: "0.00", "aria-label": `${a.name}: money already there to come out`, onBlur: e => { const n = parsePounds(e.target.value); if (n === null) {
-                            e.target.value = a.startAside ? Number(a.startAside).toFixed(2) : "";
-                            return;
-                        } if (n !== (Number(a.startAside) || 0))
-                            update(a.id, { startAside: n }); }, style: { ...small, width: 80, flexShrink: 0 } }),
-                    React.createElement("select", { value: methodKindOf(a), "aria-label": `${a.name} account type`, onChange: e => update(a.id, { kind: e.target.value }), style: { ...small, width: "auto", minWidth: 0, flex: "0 1 auto", padding: "6px 4px", marginLeft: "auto" } },
+                    React.createElement("span", { style: { fontSize: 11, color: "var(--text-secondary)", flexShrink: 0 } }, "Account type"),
+                    React.createElement("select", { value: methodKindOf(a), "aria-label": `${a.name} account type`, onChange: e => update(a.id, { kind: e.target.value }), style: { ...small, width: "auto", minWidth: 0, flex: "0 1 auto", padding: "6px 4px" } },
                         React.createElement("option", { value: "" }, "Type\u2026"),
-                        ACCOUNT_KINDS.map(k => React.createElement("option", { key: k.id, value: k.id }, k.label)))),
-                React.createElement("div", { style: { marginTop: 4, marginLeft: 42 } },
-                    React.createElement("input", { key: `anote-${a.id}-${a.startNote || ""}`, defaultValue: a.startNote || "", placeholder: "What it's for, e.g. Lloyds card, Lakes trip", "aria-label": `${a.name}: what the money already there is for`, onBlur: e => { const v = e.target.value.trim(); if (v !== (a.startNote || ""))
-                            update(a.id, { startNote: v }); }, style: { ...small, width: "100%", minWidth: 0, boxSizing: "border-box" } }))));
+                        ACCOUNT_KINDS.map(k => React.createElement("option", { key: k.id, value: k.id }, k.label))))));
         }),
         accounts.length === 0 && React.createElement("div", { style: { fontSize: 12, color: "var(--text-muted)", marginBottom: 8 } }, "None yet. Add Trading 212 or a savings pot to move money into it."),
         React.createElement("button", { onClick: add, disabled: accounts.length >= MAX_MOVE_ACCOUNTS, style: { ...S.btn, background: "var(--surface-2)", border: "1px solid var(--border-strong)", color: "var(--text-heading)", width: "100%", marginTop: 4, opacity: accounts.length >= MAX_MOVE_ACCOUNTS ? 0.5 : 1, cursor: accounts.length >= MAX_MOVE_ACCOUNTS ? "default" : "pointer" } }, accounts.length >= MAX_MOVE_ACCOUNTS ? `Maximum ${MAX_MOVE_ACCOUNTS} accounts` : "+ Add account")));
@@ -3067,7 +3061,7 @@ function CategoryPicker({ categories, value, onPick, onCreate, onBack }) {
         onBack && React.createElement("button", { style: { background: "none", border: "none", color: "var(--text-secondary)", fontSize: 13, cursor: "pointer", padding: "12px 0 0", width: "100%" }, onClick: onBack }, "\u2190 Back")));
 }
 // ─── Entry Modal ──────────────────────────────────────────────────────────────
-function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories, categoryPrompt, descriptionPrompt, owedRows, onAddCategory, onSave, onSaveCredit, onSaveMove, waitingByAccount, onUpdate, onUpdateCredit, onDeleteEntry, onClose }) {
+function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories, categoryPrompt, descriptionPrompt, owedRows, onAddCategory, onSave, onSaveCredit, onSaveMove, onUpdate, onUpdateCredit, onDeleteEntry, onClose }) {
     const editEntry = edit && edit.kind === "entry" ? edit.data : null;
     const editCredit = edit && edit.kind === "credit" ? edit.data : null;
     // A split (both halves) edited as one unit — its own self-contained editor further down.
@@ -3128,11 +3122,7 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
     // A move between your own accounts: `method` is where it came from, `moveTo` where it went.
     const [moveTo, setMoveTo] = useState(null);
     const [movePurpose, setMovePurpose] = useState("saving");
-    // The "coming back out later" tick. Only offered, and only saved, when one side of the move is an
-    // account for moves (see waitingToComeOut); a move from Lloyds to Amex has nothing to come out of.
-    const [moveComesOut, setMoveComesOut] = useState(false);
     const isMoveAccount = (id) => MOVE_ACCOUNTS.some(a => a.id === id);
-    const moveTouchesAccount = isMoveAccount(method) || isMoveAccount(moveTo);
     const repayOptions = repayOptionsFor(owedRows, editCredit, (editCredit && editCredit.day) || selectedDay);
     // An older credit already ticked against Owed items keeps its list, whatever its (retired) kind,
     // so opening and saving it can't silently untick them.
@@ -3353,9 +3343,7 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
             if (!method || !moveTo || method === moveTo)
                 return;
             onSaveMove({ id: Math.random().toString(36).slice(2), amount, from: method, to: moveTo, purpose: movePurpose,
-                ...(moveComesOut && moveTouchesAccount ? { comesOut: true } : {}),
                 label: note.trim(), weekIndex: selectedWeek, day: selectedDay || undefined, date: new Date().toISOString(), order: Date.now() });
-            setMoveComesOut(false);
             setFlash({ amount, credit: true });
             setTimeout(() => setFlash(null), 900);
             resetAfterSave();
@@ -3505,22 +3493,6 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
                 const on = movePurpose === k.id;
                 return React.createElement("button", { key: k.id, "aria-pressed": on, onClick: () => setMovePurpose(k.id), style: { flex: "1 1 auto", background: on ? "var(--surface-2)" : "var(--surface)", border: `1px solid ${on ? "#0ea5e9" : "var(--border)"}`, borderRadius: 8, color: on ? "#0ea5e9" : "var(--text-muted)", padding: "6px 8px", fontSize: 12, fontWeight: on ? 600 : 400, cursor: "pointer" } }, k.label);
             })),
-            moveTouchesAccount && moveTo !== method && (() => {
-                const into = isMoveAccount(moveTo), outOf = isMoveAccount(method);
-                const name = (id) => ACCOUNT_NAME[id] || id;
-                const waitingFrom = outOf ? ((waitingByAccount || {})[method] || 0) : 0;
-                const heading = into && !outOf ? "Coming back out later" : "Set-aside money coming out";
-                const detail = into && outOf
-                    ? `Moves it from what's waiting to come out of ${name(method)} to ${name(moveTo)}.`
-                    : into
-                        ? `Tick if it's only parked in ${name(moveTo)}. It's added to Waiting to come out on the Summary tab.`
-                        : `Tick if this is money you'd set aside. It comes off what's waiting to come out of ${name(method)}${waitingFrom > 0 ? ` (${fmt(waitingFrom)} now)` : ""}.`;
-                return (React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "8px 10px", marginTop: 4, marginBottom: 6 } },
-                    React.createElement("div", { style: { flex: 1, minWidth: 0 } },
-                        React.createElement("div", { style: { fontSize: 13, color: "var(--text-heading)", fontWeight: 500 } }, heading),
-                        React.createElement("div", { style: { fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.45, marginTop: 2 } }, detail)),
-                    React.createElement(ToggleSwitch, { on: moveComesOut, onToggle: () => setMoveComesOut(v => !v), ariaLabel: heading, thumbOn: "\u2713", thumbOff: "" })));
-            })(),
             React.createElement("div", { style: { fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5, marginBottom: 10 } }, "Money moved between your own accounts \u2014 not spending, and it doesn't touch your budget. Moves are listed on the Savings tab.")),
         type === "credit" && React.createElement(React.Fragment, null,
             React.createElement("div", { style: subheading }, "What is it?"),
@@ -3679,8 +3651,107 @@ function PinModal({ pin, categories, onAddCategory, onSave, onClose }) {
                 onSave(base);
             } }, "Save")));
 }
+// ─── Cash card (Summary tab) ──────────────────────────────────────────────────
+// One per account for moves: the cash in it as you last entered it, and when; the lines held to
+// come out, ticked on and off right here (untick rent once it's gone, tick it again when it's back);
+// and what's left, the real cash buffer. Entirely manual, see cashBuffer.
+const cashTick = (on) => ({ width: 26, height: 26, borderRadius: 13, flexShrink: 0, padding: 0, cursor: "pointer",
+    border: `1px solid ${on ? "#0369a1" : "var(--border-strong)"}`, background: on ? "#0369a1" : "transparent",
+    color: "#fff", fontSize: 13, fontWeight: 700, lineHeight: "24px", textAlign: "center" });
+function CashBufferCard({ account, onChange }) {
+    const [updating, setUpdating] = useState(false);
+    const today = dayKey(londonNow());
+    const b = cashBuffer(account, today);
+    const held = account.held || [];
+    const toggle = (id) => onChange({ ...account, held: held.map(h => h.id === id ? { ...h, on: !h.on } : h) });
+    const ago = b.daysOld === 0 ? "today" : b.daysOld === 1 ? "yesterday" : `${b.daysOld} days ago`;
+    return (React.createElement("div", { style: { background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: "14px", marginBottom: 12 } },
+        React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 6 } },
+            React.createElement("span", { style: { ...S.dot, background: account.color } }),
+            React.createElement("div", { style: { flex: 1, minWidth: 0, fontSize: 11, fontWeight: 600, color: "var(--text-secondary)", textTransform: "uppercase" } },
+                account.name,
+                " cash"),
+            React.createElement("button", { onClick: () => setUpdating(true), style: { background: "var(--surface-2)", border: "1px solid var(--border-strong)", borderRadius: 8, color: "var(--text-heading)", padding: "5px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer" } }, "Update")),
+        b.hasBalance ? React.createElement(React.Fragment, null,
+            React.createElement("div", { style: { fontSize: 22, fontWeight: 800, color: "var(--text-heading)", lineHeight: 1.1 } }, fmt(b.balance)),
+            React.createElement("div", { style: { fontSize: 11, color: b.stale ? "#f59e0b" : "var(--text-secondary)", marginTop: 3 } },
+                account.balanceOn ? `Updated ${dayKeyLabel(account.balanceOn)} · ${ago}` : "Date not known",
+                b.stale ? " — worth updating" : "")) : (React.createElement("div", { style: { fontSize: 12, color: "var(--text-muted)", lineHeight: 1.45 } },
+            "Add the cash in ",
+            account.name,
+            " to see your real cash buffer: tap Update.")),
+        held.length > 0 && (React.createElement("div", { style: { marginTop: 10 } },
+            React.createElement("div", { style: { fontSize: 11, color: "var(--text-secondary)", marginBottom: 2 } }, "Held to come out"),
+            held.map(h => (React.createElement("div", { key: h.id, style: { display: "flex", alignItems: "center", gap: 10, padding: "4px 0" } },
+                React.createElement("button", { role: "checkbox", "aria-checked": !!h.on, "aria-label": `${h.label}: still held`, onClick: () => toggle(h.id), style: cashTick(h.on) }, h.on ? "✓" : ""),
+                React.createElement("span", { style: { flex: 1, minWidth: 0, fontSize: 13, color: h.on ? "var(--text-body)" : "var(--text-muted)" } },
+                    h.label,
+                    !h.on && React.createElement("span", { style: { fontSize: 11 } }, " \u00B7 gone out")),
+                React.createElement("span", { style: { fontSize: 13, fontWeight: 600, whiteSpace: "nowrap", color: h.on ? "var(--text-tertiary)" : "var(--text-muted)", textDecoration: h.on ? "none" : "line-through" } }, fmt(Number(h.amount) || 0))))))),
+        b.hasBalance && (React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 8 } },
+            React.createElement("span", { style: { fontSize: 13, fontWeight: 600, color: "var(--text-body)" } }, "Real cash buffer"),
+            React.createElement("span", { style: { fontSize: 17, fontWeight: 800, color: b.buffer < 0 ? "#f87171" : "var(--text-heading)" } }, fmt(b.buffer)))),
+        updating && React.createElement(CashUpdateSheet, { account: account, today: today, onSave: (next) => { onChange(next); setUpdating(false); }, onClose: () => setUpdating(false) })));
+}
+// The Update sheet: a new cash balance (dated today if it changed) and the held lines, all in one
+// go, so rent can be ticked off in the same visit as the balance is typed in.
+function CashUpdateSheet({ account, today, onSave, onClose }) {
+    const [bal, setBal] = useState(() => typeof account.balance === "number" ? account.balance.toFixed(2) : "");
+    const [lines, setLines] = useState(() => (account.held || []).map(h => ({ ...h, amountText: (Number(h.amount) || 0).toFixed(2) })));
+    const [err, setErr] = useState("");
+    const setLine = (id, patch) => setLines(ls => ls.map(l => l.id === id ? { ...l, ...patch } : l));
+    function save() {
+        const balText = bal.trim();
+        const n = balText === "" ? null : parsePounds(balText);
+        if (balText !== "" && n === null) {
+            setErr("The balance isn't a number.");
+            return;
+        }
+        const held = [];
+        for (const l of lines) {
+            const label = (l.label || "").trim();
+            const amt = parsePounds(l.amountText);
+            if (amt === null) {
+                setErr(`“${label || "A line"}” needs an amount in pounds.`);
+                return;
+            }
+            if (!label && !amt)
+                continue; // a line added and never filled in
+            held.push({ id: l.id, label: label || "Held", amount: amt, on: !!l.on });
+        }
+        const next = { ...account, held };
+        if (n === null) {
+            delete next.balance;
+            delete next.balanceOn;
+        }
+        else if (n !== account.balance || !account.balanceOn) {
+            next.balance = n;
+            next.balanceOn = today;
+        }
+        onSave(next);
+    }
+    const hint = { fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5, marginBottom: 8 };
+    const small = { ...S.input, marginBottom: 0, fontSize: 13, padding: "8px" };
+    return (React.createElement(Modal, { onClose: onClose, title: `Update ${account.name}` },
+        React.createElement("div", { style: { fontSize: 12, color: "var(--text-secondary)", marginBottom: 6, fontWeight: 500 } }, "Cash balance"),
+        React.createElement("input", { value: bal, onChange: e => { setBal(e.target.value); setErr(""); }, inputMode: "decimal", placeholder: "0.00", "aria-label": "Cash balance", style: { ...S.input, fontSize: 22, fontWeight: 700, marginBottom: 6 } }),
+        React.createElement("div", { style: hint },
+            "Cash only, not investments. A new figure is dated today, ",
+            dayKeyLabel(today),
+            "."),
+        React.createElement("div", { style: { fontSize: 12, color: "var(--text-secondary)", marginTop: 14, marginBottom: 6, fontWeight: 500 } }, "Held to come out"),
+        React.createElement("div", { style: hint }, "Money sitting in the account that isn't yours to keep: rent waiting to go out, last month's card bill. Untick a line once it has gone out, and tick it again when it's back, so there's nothing to retype."),
+        lines.map(l => (React.createElement("div", { key: l.id, style: { display: "flex", alignItems: "center", gap: 6, marginBottom: 6 } },
+            React.createElement("button", { role: "checkbox", "aria-checked": !!l.on, "aria-label": `${l.label || "Line"}: still held`, onClick: () => setLine(l.id, { on: !l.on }), style: cashTick(l.on) }, l.on ? "✓" : ""),
+            React.createElement("input", { value: l.label, onChange: e => setLine(l.id, { label: e.target.value }), placeholder: "What for, e.g. Rent", "aria-label": "What it's for", style: { ...small, flex: 1, minWidth: 0 } }),
+            React.createElement("input", { value: l.amountText, onChange: e => { setLine(l.id, { amountText: e.target.value }); setErr(""); }, inputMode: "decimal", placeholder: "0.00", "aria-label": `${l.label || "Line"} amount`, style: { ...small, width: 84, flexShrink: 0, textAlign: "right" } }),
+            React.createElement("button", { onClick: () => setLines(ls => ls.filter(x => x.id !== l.id)), "aria-label": `Remove ${l.label || "line"}`, style: { ...S.iconBtn, color: "#ef4444", fontSize: 16, flexShrink: 0, padding: "0 4px" } }, "\u2715")))),
+        React.createElement("button", { onClick: () => setLines(ls => [...ls, { id: genId(), label: "", amountText: "", on: true }]), style: { ...S.btn, background: "var(--surface-2)", border: "1px solid var(--border-strong)", color: "var(--text-heading)", width: "100%", padding: "9px", fontSize: 13, marginTop: 2 } }, "+ Add a line"),
+        err && React.createElement("div", { style: { color: "#f87171", fontSize: 12, marginTop: 10 } }, err),
+        React.createElement("button", { onClick: save, style: { ...S.btn, background: "#0369a1", width: "100%", marginTop: 14 } }, "Save")));
+}
 // ─── Summary View ─────────────────────────────────────────────────────────────
-function SummaryView({ state, weeks, rebalancedBudgets, totalSpent, totalEntries, totalPinned, totalCredits, remaining, methodTotals, waiting, onExport, onReconcile, statements, onEditEntry, onEditCredit, onGoToWeek }) {
+function SummaryView({ state, weeks, rebalancedBudgets, totalSpent, totalEntries, totalPinned, totalCredits, remaining, methodTotals, moveAccounts, onSaveMoveAccounts, onExport, onReconcile, statements, onEditEntry, onEditCredit, onGoToWeek }) {
     const [methodDetail, setMethodDetail] = useState(null); // method name or null
     const [categoryDetail, setCategoryDetail] = useState(null); // category id, "uncat", or null
     const [spendView, setSpendView] = useState("txn"); // "txn" = largest individual, "label" = grouped by name
@@ -3800,34 +3871,7 @@ function SummaryView({ state, weeks, rebalancedBudgets, totalSpent, totalEntries
                 fmt(totalSpent),
                 " spent of ",
                 fmt(state.monthlyBudget))),
-        waiting && waiting.rows.length > 0 && (React.createElement("div", { style: { background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: "14px", marginBottom: 12 } },
-            React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 4 } },
-                React.createElement("div", { style: { fontSize: 11, fontWeight: 600, color: "var(--text-secondary)", textTransform: "uppercase" } }, "Waiting to come out"),
-                React.createElement("div", { style: { fontSize: 15, fontWeight: 800, color: "var(--text-heading)" } }, fmt(waiting.total))),
-            React.createElement("div", { style: { fontSize: 11, color: "var(--text-muted)", marginBottom: 8, lineHeight: 1.45 } }, "Money parked to be moved back out later, across every period. Only what you've logged counts, so it isn't the account's balance."),
-            waiting.rows.map((w, i) => {
-                const line = (label, value, opts) => (React.createElement("div", { style: { display: "flex", justifyContent: "space-between", gap: 8, padding: "3px 0", fontSize: (opts && opts.small) ? 11 : 12 } },
-                    React.createElement("span", { style: { color: (opts && opts.small) ? "var(--text-secondary)" : "var(--text-tertiary)", paddingLeft: (opts && opts.small) ? 10 : 0 } }, label),
-                    React.createElement("span", { style: { color: "var(--text-tertiary)", fontWeight: 600, whiteSpace: "nowrap" } }, value)));
-                const purposes = MOVE_PURPOSES.filter(p => w.byPurpose[p.id] > 0);
-                const nothingYet = w.start === 0 && w.count === 0;
-                return (React.createElement("div", { key: w.account.id, style: { borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: i ? 8 : 0 } },
-                    React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 4 } },
-                        React.createElement("span", { style: { ...S.dot, background: w.account.color } }),
-                        React.createElement("span", { style: { flex: 1, fontSize: 13, fontWeight: 600, color: "var(--text-body)" } }, w.account.name),
-                        React.createElement("span", { style: { fontSize: 13, fontWeight: 700, color: w.waiting < 0 ? "#f87171" : "var(--text-heading)" } }, fmt(w.waiting))),
-                    nothingYet
-                        ? React.createElement("div", { style: { fontSize: 11, color: "var(--text-muted)", lineHeight: 1.45 } },
-                            "Nothing set aside yet. Tick Coming back out later when you log a Move into ",
-                            w.account.name,
-                            ", and set anything already there in Settings \u2192 Customisation.")
-                        : React.createElement(React.Fragment, null,
-                            w.start !== 0 && line(w.account.startNote ? `Already there · ${w.account.startNote}` : "Already there", fmt(w.start)),
-                            w.movedIn > 0 && line("Moved in to come out", "+ " + fmt(w.movedIn)),
-                            purposes.length > 1 && purposes.map(p => React.createElement(React.Fragment, { key: p.id }, line(p.label, fmt(w.byPurpose[p.id]), { small: true }))),
-                            w.takenOut > 0 && line("Taken out", "− " + fmt(w.takenOut)),
-                            w.waiting < 0 && React.createElement("div", { style: { fontSize: 11, color: "#f87171", lineHeight: 1.45, marginTop: 2 } }, "More has come out than was set aside. Check the amount already there in Customisation, or untick a move that wasn't set-aside money."))));
-            }))),
+        (moveAccounts || []).map(acc => (React.createElement(CashBufferCard, { key: acc.id, account: acc, onChange: (next) => onSaveMoveAccounts((moveAccounts || []).map(a => a.id === next.id ? next : a)) }))),
         (reimbursableTotal > 0 || totalCredits > 0 || otherMoneyIn > 0) && (React.createElement("div", { style: { background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: "14px", marginBottom: 12 } },
             React.createElement("div", { style: { fontSize: 11, fontWeight: 600, color: "var(--text-secondary)", marginBottom: 10, textTransform: "uppercase" } }, "Gross vs net"),
             businessTotal > 0 && (React.createElement("button", { onClick: () => setWaterfallDetail("business"), style: { width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "5px 0", fontSize: 13, background: "none", border: "none", cursor: "pointer", textAlign: "left" } },
@@ -4268,7 +4312,8 @@ function paydayRuleLabel(d) {
 //     is where it came from — a payment type or an account for moves (Trading 212). A move is
 //     neither spending nor income, so it sits in neither total.
 //   • moveComesOut — on a move, "yes" when it was ticked as set-aside money (parked to come back
-//     out later, or coming back out), else "no"; blank on everything else. See waitingToComeOut.
+//     out later, or coming back out), else "no"; blank on everything else. The tick is no longer
+//     offered, so only moves logged in November–December 2026 can say "yes".
 const LEDGER_COLS = ["loggingPeriod", "periodStart", "periodEnd", "week", "weekStart", "weekEnd", "date",
     "description", "note", "amount", "direction", "type", "typeLabel", "category", "categoryId",
     "card", "cardId", "source", "pinFrequency", "splitGroupId", "splitRole", "splitTotal",
