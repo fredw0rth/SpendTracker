@@ -6,13 +6,13 @@ const assert = require("node:assert");
 const { loadApp } = require("./harness.js");
 const A = loadApp();
 
-// December 2026: Fri 27 Nov – Wed 30 Dec. Council tax split: £73.12 yours, £270.88 the housemates'.
+// December 2026: Fri 27 Nov – Wed 30 Dec. An energy bill split: £80 yours, £240 the housemates'.
 function account() {
   const s = A.normalizeState(A.defaultState());
   Object.assign(s, { payYear: 2026, payMonth: 11, monthLabel: "Dec 2026", paydayKind: "last-working", monthHistory: [] });
   s.entries = [
-    { id: "ctY", amount: 73.12, label: "Council tax", method: "Lloyds", type: "personal", splitGroupId: "ct", weekIndex: 3, day: "2026-12-11", order: 1 },
-    { id: "ctT", amount: 270.88, label: "Council tax", method: "Lloyds", type: "excluded", splitGroupId: "ct", weekIndex: 3, day: "2026-12-11", order: 1 },
+    { id: "ctY", amount: 80, label: "Energy bill", method: "Lloyds", type: "personal", splitGroupId: "ct", weekIndex: 3, day: "2026-12-11", order: 1 },
+    { id: "ctT", amount: 240, label: "Energy bill", method: "Lloyds", type: "excluded", splitGroupId: "ct", weekIndex: 3, day: "2026-12-11", order: 1 },
     { id: "pubT", amount: 18, label: "Pub", method: "Amex", type: "excluded", weekIndex: 1, day: "2026-11-28", order: 2 },
   ];
   s.pins = [];
@@ -47,43 +47,43 @@ test("a gift, or a refund with nothing ticked, adds to the budget", () => {
 });
 
 test("ticking anything keeps the whole payment out of the budget, whatever the amounts", () => {
-  assert.deepEqual(A.repayFieldsFor(137, ["ctT"]), { repays: ["ctT"], repaysAmount: 137 });
-  // £137 against a £270.88 item, and £40 against an £18 one: neither adds anything.
-  assert.equal(A.creditBudgetAmount({ amount: 137, kind: "refund", ...A.repayFieldsFor(137, ["ctT"]) }), 0);
+  assert.deepEqual(A.repayFieldsFor(125, ["ctT"]), { repays: ["ctT"], repaysAmount: 125 });
+  // £125 against a £240 item, and £40 against an £18 one: neither adds anything.
+  assert.equal(A.creditBudgetAmount({ amount: 125, kind: "refund", ...A.repayFieldsFor(125, ["ctT"]) }), 0);
   assert.equal(A.creditBudgetAmount({ amount: 40, kind: "refund", ...A.repayFieldsFor(40, ["pubT"]) }), 0);
   assert.equal(A.creditBadge({ amount: 40, kind: "refund", ...A.repayFieldsFor(40, ["pubT"]) }), "paid back");
   assert.deepEqual(A.repayFieldsFor(33.333, ["x"]).repaysAmount, 33.33, "rounded to the penny");
 });
 
-test("the council tax: both housemates' payments tick the one item, and neither adds to the budget", () => {
+test("a shared bill: both housemates' payments tick the one item, and neither adds to the budget", () => {
   const s = account();
-  // Louis pays first and ticks it: the item is marked paid by his payment.
-  const louis = { id: "louis", amount: 137, kind: "refund", weekIndex: 2, day: "2026-12-05", ...A.repayFieldsFor(137, ["ctT"]) };
-  apply(s, A.repaymentSyncUpdates(owed(s), louis.id, louis.repays, louis.day, [louis]));
-  assert.equal(item(s, "ctT").settledBy, "louis");
-  s.credits = [louis];
-  // Burge's payment still offers it, marked as already paid back...
+  // One pays first and ticks it: the item is marked paid by that payment.
+  const first = { id: "first", amount: 125, kind: "refund", weekIndex: 2, day: "2026-12-05", ...A.repayFieldsFor(125, ["ctT"]) };
+  apply(s, A.repaymentSyncUpdates(owed(s), first.id, first.repays, first.day, [first]));
+  assert.equal(item(s, "ctT").settledBy, "first");
+  s.credits = [first];
+  // The second payment still offers it, marked as already paid back...
   const offered = A.repayOptionsFor(owed(s), null, "2026-12-05");
   assert.ok(offered.some(r => r.entry.id === "ctT"), "still offered to a second payment");
   // ...and ticking it there changes nothing on the item: it's already paid.
-  const burge = { id: "burge", amount: 133.88, kind: "refund", weekIndex: 2, day: "2026-12-05", ...A.repayFieldsFor(133.88, ["ctT"]) };
-  assert.deepEqual(A.repaymentSyncUpdates(owed(s), burge.id, burge.repays, burge.day, [louis, burge]), []);
-  s.credits = [louis, burge];
+  const second = { id: "second", amount: 115, kind: "refund", weekIndex: 2, day: "2026-12-05", ...A.repayFieldsFor(115, ["ctT"]) };
+  assert.deepEqual(A.repaymentSyncUpdates(owed(s), second.id, second.repays, second.day, [first, second]), []);
+  s.credits = [first, second];
   assert.equal(A.budgetCreditTotal(s.credits), 0);
 });
 
 test("unticking it from the payment that marked it paid hands it to the other, rather than unticking it", () => {
   const s = account();
-  const louis = { id: "louis", amount: 137, kind: "refund", day: "2026-12-05", repays: ["ctT"] };
-  const burge = { id: "burge", amount: 133.88, kind: "refund", day: "2026-12-06", repays: ["ctT"] };
-  s.entries = s.entries.map(e => e.id === "ctT" ? { ...e, settledOn: "2026-12-05", settledBy: "louis" } : e);
-  // Louis's payment deleted (or unticked): Burge's still pays it.
-  const ups = A.repaymentSyncUpdates(owed(s), "louis", [], null, [louis, burge]);
+  const first = { id: "first", amount: 125, kind: "refund", day: "2026-12-05", repays: ["ctT"] };
+  const second = { id: "second", amount: 115, kind: "refund", day: "2026-12-06", repays: ["ctT"] };
+  s.entries = s.entries.map(e => e.id === "ctT" ? { ...e, settledOn: "2026-12-05", settledBy: "first" } : e);
+  // The first payment deleted (or unticked): the second still pays it.
+  const ups = A.repaymentSyncUpdates(owed(s), "first", [], null, [first, second]);
   assert.equal(ups.length, 1);
-  assert.equal(ups[0].next.settledBy, "burge");
+  assert.equal(ups[0].next.settledBy, "second");
   assert.equal(ups[0].next.settledOn, "2026-12-06");
   // With nobody else ticking it, it goes back to outstanding as before.
-  const alone = A.repaymentSyncUpdates(owed(s), "louis", [], null, [louis]);
+  const alone = A.repaymentSyncUpdates(owed(s), "first", [], null, [first]);
   assert.equal(alone[0].next.settledOn, undefined);
   assert.equal(alone[0].next.settledBy, undefined);
 });
