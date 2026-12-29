@@ -14,7 +14,7 @@ const vm = require("node:vm");
 const EXPORTS = [
   "genId", "fmt", "fmtAbs", "pad2", "dayKey", "dayKeyToDate", "dayKeyLabel", "addDays",
   "lastWorkingDay", "paydayFor", "periodLabelFor", "periodBounds", "buildWeeks",
-  "weekIndexForDay", "todayWeekIndex", "groupByWeek", "effOrder",
+  "weekIndexForDay", "filingWeekFor", "earlierWeeks", "EARLIER_DAYS", "todayWeekIndex", "groupByWeek", "effOrder",
   "isScheduledPin", "occKeyOf", "pinDayInWindow", "pinActiveInWeeks", "flatPinsForWeeks", "makePinEntry", "expandScheduledPins",
   "defaultState", "normalizeState", "reducer", "rawReducer",
   "reconcilePeriods", "reconcileCandidates", "statementFor", "statementLabel",

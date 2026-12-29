@@ -229,6 +229,15 @@ Saved bank statements are deliberately left out of the data file: they're a bulk
 re-uploadable, device-local cache, so `REPLACE_STATE` keeps whatever the receiving device
 already has rather than wiping it.
 
+## Spends still pending on payday
+
+A card spend made just before payday can still be pending when the period turns over, so it lands on
+the next bill. Log it in the new period with the day you really bought it: open the ＋ sheet, tap the
+day at the top, and step ‹ back past Week 1. The last 14 days before the period (`EARLIER_DAYS`) are
+offered, and a spend dated there counts in Week 1 of the new period. The week log heads it "before
+this period", and in the Spreadsheet its `date` is before its `periodStart`. The **This period**
+shortcut there includes it; a date range you type in goes on `date` alone.
+
 ## Checking your logging against a real statement
 
 The Summary tab has a **⇄ Reconcile** button. Export the CSV from your bank or card provider,
@@ -243,7 +252,8 @@ pending transaction, or the wrong card picked), and everything that lines up fin
 grouped by day, and tapping one opens the same spend sheet you'd get from the Week tab — same
 editing, same delete. A statement row with nothing logged against it opens that sheet filled in
 from the statement, for you to check and save. Nothing is written until you save it, and the
-results update as you go, so a row you've just sorted moves into Matched while you watch.
+results update as you go, so a row you've just sorted moves into Matched while you watch. If it was
+bought in the two weeks before a payday, the sheet asks which of the two periods to count it in.
 
 **Statements are remembered per card.** The first time you upload one it's saved, and after that
 the Summary tab shows a button for each card — "Amex · 20 Aug – 24 Aug" — that takes you straight
