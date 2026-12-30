@@ -126,7 +126,7 @@ test("the export shows how much of a credit was a repayment, and which credit se
   assert.equal(r.dinT.settledBy, "c1");
   assert.equal(r.dinT.settled, "yes");
   const csv = A.buildLedgerCSV(s, null, { today: "2026-08-31" });
-  assert.ok(csv.split("\n")[0].endsWith("postedDate,repaysAmount,repays,settledBy,moveTo,moveToAccountType,movePurpose,moveComesOut"), "new columns are appended at the end");
+  assert.ok(csv.split("\n")[0].endsWith("postedDate,repaysAmount,repays,settledBy,moveTo,moveToAccountType,movePurpose,moveComesOut,monthlyBudget,weekBudget"), "new columns are appended at the end");
 });
 
 // ─── Report summary for the Finances Tracker ──────────────────────────────────
@@ -221,4 +221,47 @@ test("a period with only a move in it is still kept", () => {
   s.entries = []; s.credits = []; s.pins = [];
   s.moves = [{ id: "m1", amount: 50, from: "Lloyds", to: "Amex", purpose: "cardbill", weekIndex: 1 }];
   assert.equal(A.periodHasRecordedActivity(s), true);
+});
+
+// ─── Budget columns for the Finances Tracker's spending charts ────────────────
+
+test("every row carries its own period's monthly budget", () => {
+  const s = account();
+  s.monthlyBudget = 2000; s.weeklyBudget = 280;
+  s.monthHistory = [
+    { ...account(), monthLabel: "Jul 2026", payYear: 2026, payMonth: 6, monthlyBudget: 1800, weeklyBudget: 210, pins: [], credits: [],
+      entries: [{ id: "old", amount: 9, label: "Lunch", method: "Amex", type: "personal", category: "eatingout", weekIndex: 1, day: "2026-07-01" }] },
+    // An old or imported archive can lack its budgets, and its pins, altogether.
+    { monthLabel: "Jun 2026", payYear: 2026, payMonth: 5, paydayKind: "last-working",
+      entries: [{ id: "older", amount: 9, label: "Lunch", method: "Amex", type: "personal", weekIndex: 1, day: "2026-06-01" }] },
+  ];
+  const r = byId(A.buildLedgerRows(s, null, { today: "2026-08-31" }));
+  assert.equal(r.coffee.monthlyBudget, "2000.00");
+  assert.equal(r.old.monthlyBudget, "1800.00", "a finished period keeps the budget it had");
+  assert.equal(r.old.weekBudget, (210 / 7 * 6).toFixed(2), "30 Jun – 5 Jul is a six-day week");
+  assert.equal(r.older.monthlyBudget, "");
+  assert.equal(r.older.weekBudget, "");
+});
+
+test("weekBudget is what the Week tab starts each week with, one-off pins and short weeks included", () => {
+  const s = account();
+  const weeks = A.reconcilePeriods(s)[0].weeks;
+  const days = weeks.reduce((n, w) => n + w.days.length, 0);
+  // Settings keeps the weekly budget at monthly ÷ (days ÷ 7).
+  s.monthlyBudget = 2000; s.weeklyBudget = 2000 / (days / 7);
+  s.pins = [{ id: "flat", label: "Phone", amount: 50, method: "Amex", type: "personal" },
+            { id: "work", label: "Laptop", amount: 900, method: "Amex", type: "business" }];
+  // One spend a week, so every week has a row; the first is far over budget.
+  s.entries = weeks.map(w => ({ id: "w" + w.index, amount: w.index === 1 ? 1500 : 1, label: "Spend", method: "Amex",
+    type: "personal", category: "groceries", weekIndex: w.index, day: A.dayKey(w.start) }));
+  const r = byId(A.buildLedgerRows(s, null, { today: "2026-08-31" }));
+  assert.ok(weeks[0].days.length < 7, "the period opens with a short week");
+  const daily = (2000 - 50) / days;
+  weeks.forEach(w => assert.equal(r["w" + w.index].weekBudget, (daily * w.days.length).toFixed(2), `week ${w.index}, ${w.days.length} days`));
+  // The weeks add back up to the monthly budget less the one-off pin — the check that catches
+  // spreading the pin over the number of calendar weeks instead of days ÷ 7.
+  const sum = weeks.reduce((t, w) => t + Number(r["w" + w.index].weekBudget), 0);
+  assert.ok(Math.abs(sum - 1950) < 0.05, `weeks sum to ${sum}`);
+  assert.equal(r.flat.weekBudget, "", "a whole-period cost has no week");
+  assert.equal(r.flat.monthlyBudget, "2000.00");
 });

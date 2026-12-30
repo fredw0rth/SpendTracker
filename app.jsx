@@ -1152,7 +1152,7 @@ const HELP_TOPICS = [
   ["The Summary tab", "The period at a glance: what's left, gross vs net, a per-card breakdown that matches each card's own statement, spending by category, a week-by-week breakdown you can tap to jump to, your largest spends (individually or added up by name), and how much of your spending came from pinned costs rather than logged ones. Almost everything on it opens the transactions behind it."],
   ["Checking against your statement", "The Summary tab has a ⇄ Reconcile button. Export the CSV from your bank or card provider, upload it there, and SpendTracker cross-references it with everything you've logged — across the current period and finished ones, since a card statement rarely lines up with a payday. When a spend matches the statement exactly, the date it reached your card is noted for the export — the day you logged it still decides which week and pay period it counts in. It separates what's on the statement but never logged, amounts that don't match, things you logged that aren't on the statement, and everything that lines up. Matching goes on date and amount, not on the name, because your note to yourself (“Lunch”) never matches what your bank writes. When you add a missing spend from the two weeks before a payday, you choose which of the two periods it counts in. Card payments, transfers and salary are recognised and skipped. Nothing is changed until you save it, the file never leaves your phone, and each card's statement is remembered so you don't re-upload it."],
   ["Going back to a past period", "The ◀ ▶ arrows beside the month name on the Week tab step back through finished periods, and Settings has a “Go back to…” button for the most recent one. Their figures reflect that period's own budget and payday rule, and any edits you make there apply only to it — your current period is left untouched."],
-  ["Exporting your data", "Summary → ↗ Export gives you three things. The Report is the period written out in full — every spend by day, the gross/net split, categories, cards and what you're owed. The Spreadsheet is one row per transaction for Excel or Numbers — everything, or just the dates you choose (there are shortcuts for this period and the tax year) — with a column showing which pay period each one was logged in, and the date it reached your card once a statement has matched it. The Report opens with this period's totals for a monthly review — housing, essentials, discretionary, card spend and money in — ready to copy across. The Data file is your whole account, and it's the one that imports back into SpendTracker (Settings → Import data) to rebuild everything: periods, pinned costs, categories, cards, budgets and settings. The data file is not encrypted, so anyone who opens it can read it — for a copy that's safe to store or send, use Export account instead."],
+  ["Exporting your data", "Summary → ↗ Export gives you three things. The Report is the period written out in full — every spend by day, the gross/net split, categories, cards and what you're owed. The Spreadsheet is one row per transaction for Excel or Numbers — everything, or just the dates you choose (there are shortcuts for this period and the tax year) — with columns showing which pay period each one was logged in, the budget for that period and week, and the date it reached your card once a statement has matched it. The Report opens with this period's totals for a monthly review — housing, essentials, discretionary, card spend and money in — ready to copy across. The Data file is your whole account, and it's the one that imports back into SpendTracker (Settings → Import data) to rebuild everything: periods, pinned costs, categories, cards, budgets and settings. The data file is not encrypted, so anyone who opens it can read it — for a copy that's safe to store or send, use Export account instead."],
   ["Making it yours", "Settings → Customisation is where the app bends to you. Payment types are yours to name and colour — cards, cash, whatever you actually use, up to 12. Categories work the same way, with an icon each. And there's a light theme as well as the dark one. Anything currently in use is protected from deletion, so you can't strand a logged spend."],
   ["Your data & security", "Everything is encrypted on your device with your passphrase and never leaves your phone. Your recovery code is the only way back in if you forget the passphrase, so keep it somewhere safe. Face ID unlocks where supported, and the app locks itself again after a couple of minutes in the background."],
   ["Moving to another device", "Each browser keeps its own separate data — Safari, Chrome and the home-screen app each start fresh. There are two ways across. Export account gives you an encrypted backup: import it elsewhere and that device becomes the same account, unlocked with the same passphrase. The data file from Summary → Export carries the same information unencrypted, and Settings → Import data puts it into a device that already has its own passphrase set up. Either way, importing replaces what's on the receiving device."],
@@ -4878,12 +4878,36 @@ function paydayRuleLabel(d) {
 //   • moveComesOut — on a move, "yes" when it was ticked as set-aside money (parked to come back
 //     out later, or coming back out), else "no"; blank on everything else. The tick is no longer
 //     offered, so only moves logged in November–December 2026 can say "yes".
+//   • monthlyBudget — the monthly budget of the row's OWN pay period, not today's setting. The
+//     Finances Tracker's spending charts draw their budget lines from this and weekBudget, finding
+//     both by name.
+//   • weekBudget — what the row's week had to spend at the start, as the Week tab shows it before
+//     any overspend is carried forward: the weekly budget less a share of the period's one-off
+//     pins, scaled to the days in that week (a period's first and last weeks are often short).
+//     Blank on rows with no week.
 const LEDGER_COLS = ["loggingPeriod", "periodStart", "periodEnd", "week", "weekStart", "weekEnd", "date",
   "description", "note", "amount", "direction", "type", "typeLabel", "category", "categoryId",
   "card", "cardId", "source", "pinFrequency", "splitGroupId", "splitRole", "splitTotal",
   "reimbursable", "settled", "settledOn", "id",
   "status", "spendGroup", "dateBasis", "cardAccount", "accountType", "creditKind", "claimStatus", "claimedOn",
-  "postedDate", "repaysAmount", "repays", "settledBy", "moveTo", "moveToAccountType", "movePurpose", "moveComesOut"];
+  "postedDate", "repaysAmount", "repays", "settledBy", "moveTo", "moveToAccountType", "movePurpose", "moveComesOut",
+  "monthlyBudget", "weekBudget"];
+
+// The two budget columns for one period (see the notes above). The per-week figures come from the
+// same two functions the Week tab uses, given no spending so nothing is carried forward, rather than
+// from a second copy of the sum that could drift from it. An archive with no budget gives blanks.
+function periodBudgetCols(d, weeks) {
+  const num = (n) => typeof n === "number" && isFinite(n);
+  const byWeek = {};
+  if (num(d.weeklyBudget)) {
+    const days = weeks.reduce((n, w) => n + w.days.length, 0);
+    const { spendableWeekly } = computeBudgetSummary(
+      { ...d, entries: [], credits: [], pins: flatPinsForWeeks(d.pins, weeks) }, days / 7, 0);
+    const budgets = getRebalancedBudgets(weeks, [], spendableWeekly, []);
+    weeks.forEach(w => { byWeek[w.index] = csvMoney(budgets[w.index]); });
+  }
+  return { monthly: num(d.monthlyBudget) ? csvMoney(d.monthlyBudget) : "", byWeek };
+}
 
 // `range.period` names a pay period as well as its dates: everything logged in it is included, even a
 // spend dated just before it started (see filingWeekFor), which its dates alone would leave out.
@@ -4924,6 +4948,7 @@ function buildLedgerRows(state, range, opts) {
 
   exportPeriods(state).forEach(p => {
     const d = p.data;
+    const budgets = periodBudgetCols(d, p.weeks);
     // `hint` carries what a missing date can be estimated from: `logged` (when the row was entered)
     // or `real` (a moved pin occurrence's true date). The range filter runs on the row as stored, so
     // an estimate never changes which rows a date range picks up.
@@ -4948,6 +4973,8 @@ function buildLedgerRows(state, range, opts) {
       if (r.repaysAmount === undefined) { r.repaysAmount = ""; r.repays = ""; }
       if (r.settledBy === undefined) r.settledBy = "";
       if (r.moveTo === undefined) { r.moveTo = ""; r.moveToAccountType = ""; r.movePurpose = ""; r.moveComesOut = ""; }
+      r.monthlyBudget = budgets.monthly;
+      r.weekBudget = budgets.byWeek[r.week] || "";
       rows.push(r);
     };
     const base = {
