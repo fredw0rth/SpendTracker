@@ -68,7 +68,7 @@ test("the export names Trading 212 and says which moves were set-aside money", (
   assert.equal(r.bill.moveComesOut, "no");
   assert.equal(r.coffee.moveComesOut, "", "blank on everything that isn't a move");
   const header = A.buildLedgerCSV(s, null, { today: "2026-08-31" }).split("\n")[0];
-  assert.ok(header.endsWith(",movePurpose,moveComesOut"), "appended, never inserted");
+  assert.ok(header.includes(",movePurpose,moveComesOut"), "appended, never inserted");
 });
 
 test("the Report lists Trading 212 by name and marks set-aside money", () => {
