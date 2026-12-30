@@ -19,11 +19,11 @@ function account() {
   s.moves = [
     // Rent parked in Trading 212, ticked to come back out (the tick is no longer offered, but older
     // moves keep it).
-    { id: "in1", amount: 834, from: "Lloyds", to: T212, purpose: "rent", comesOut: true, weekIndex: 1, day: "2026-08-01" },
+    { id: "in1", amount: 600, from: "Lloyds", to: T212, purpose: "rent", comesOut: true, weekIndex: 1, day: "2026-08-01" },
     // Savings: staying put, so not ticked.
     { id: "in2", amount: 300, from: "Lloyds", to: T212, purpose: "saving", weekIndex: 1, day: "2026-08-01" },
     // The rent coming back out, ticked.
-    { id: "out1", amount: 834, from: T212, to: "Lloyds", purpose: "rent", comesOut: true, weekIndex: 3, day: "2026-08-15" },
+    { id: "out1", amount: 600, from: T212, to: "Lloyds", purpose: "rent", comesOut: true, weekIndex: 3, day: "2026-08-15" },
     // A card bill between two payment types: nothing to do with Trading 212.
     { id: "bill", amount: 200, from: "Lloyds", to: "Amex", purpose: "cardbill", weekIndex: 2, day: "2026-08-10" },
   ];
@@ -53,7 +53,7 @@ test("an older move ticked as coming back out still isn't saving", () => {
   assert.equal(t.intoSavings, 300);
   assert.equal(t.outOfSavings, 0);
   assert.equal(t.netSaved, 300);
-  assert.equal(t.byPurpose.rent, 1668, "purposes still total every move");
+  assert.equal(t.byPurpose.rent, 1200, "purposes still total every move");
 });
 
 test("the export names Trading 212 and says which moves were set-aside money", () => {
@@ -74,8 +74,8 @@ test("the export names Trading 212 and says which moves were set-aside money", (
 test("the Report lists Trading 212 by name and marks set-aside money", () => {
   const s = account();
   const text = A.buildReportText(A.normalizeState(s), A.reconcilePeriods(s)[0].weeks, {}, s);
-  assert.match(text, /£834\.00  Lloyds → Trading 212  ·  Rent · coming back out later/);
-  assert.match(text, /£834\.00  Trading 212 → Lloyds  ·  Rent · set-aside money out/);
+  assert.match(text, /£600\.00  Lloyds → Trading 212  ·  Rent · coming back out later/);
+  assert.match(text, /£600\.00  Trading 212 → Lloyds  ·  Rent · set-aside money out/);
   assert.match(text, /£300\.00  Lloyds → Trading 212  ·  Saving · /);
 });
 
@@ -98,11 +98,11 @@ test("an account named by a credit or a move can't be removed", () => {
 
 test("accounts for moves travel in the data file, balance and held lines included", () => {
   const s = account();
-  s.moveAccounts = [{ ...s.moveAccounts[0], balance: 3240, balanceOn: "2026-12-03", held: [{ id: "r", label: "Rent", amount: 834, on: true }] }];
+  s.moveAccounts = [{ ...s.moveAccounts[0], balance: 3000, balanceOn: "2026-12-03", held: [{ id: "r", label: "Rent", amount: 600, on: true }] }];
   const back = A.normalizeState(A.parseDataExport(A.buildDataExport(s, "test")).data);
-  assert.equal(back.moveAccounts[0].balance, 3240);
+  assert.equal(back.moveAccounts[0].balance, 3000);
   assert.equal(back.moveAccounts[0].balanceOn, "2026-12-03");
-  assert.deepEqual(back.moveAccounts[0].held, [{ id: "r", label: "Rent", amount: 834, on: true }]);
+  assert.deepEqual(back.moveAccounts[0].held, [{ id: "r", label: "Rent", amount: 600, on: true }]);
   assert.throws(() => A.parseDataExport(JSON.stringify({ entries: [], moveAccounts: "T212" })), /moveAccounts/);
 });
 
@@ -111,15 +111,15 @@ test("accounts for moves travel in the data file, balance and held lines include
 const acct = (extra) => ({ id: T212, name: "Trading 212", color: "#0ea5e9", kind: "savings", held: [], ...extra });
 
 test("real cash buffer: the balance less every line still ticked", () => {
-  const a = acct({ balance: 3240, balanceOn: "2026-12-03", held: [
-    { id: "r", label: "Rent", amount: 834, on: true },
-    { id: "c", label: "Lloyds card", amount: 212, on: true },
-    { id: "l", label: "Lakes trip", amount: 508.59, on: false }, // gone out: not counted
+  const a = acct({ balance: 3000, balanceOn: "2026-12-03", held: [
+    { id: "r", label: "Rent", amount: 600, on: true },
+    { id: "c", label: "Lloyds card", amount: 150, on: true },
+    { id: "l", label: "Holiday", amount: 400, on: false }, // gone out: not counted
   ] });
   const b = A.cashBuffer(a, "2026-12-07");
-  assert.equal(b.balance, 3240);
-  assert.equal(b.held, 1046);
-  assert.equal(b.buffer, 2194);
+  assert.equal(b.balance, 3000);
+  assert.equal(b.held, 750);
+  assert.equal(b.buffer, 2250);
   assert.equal(b.daysOld, 4);
   assert.equal(b.stale, false);
 });
@@ -127,30 +127,30 @@ test("real cash buffer: the balance less every line still ticked", () => {
 test("logged moves don't touch it: it's only what you typed in", () => {
   const s = account();
   s.moveAccounts = [acct({ balance: 1000, balanceOn: "2026-08-01" })];
-  // account() has £834 + £300 going in and £834 coming out of Trading 212 in its moves.
+  // account() has £600 + £300 going in and £600 coming out of Trading 212 in its moves.
   assert.equal(A.cashBuffer(s.moveAccounts[0], "2026-08-31").buffer, 1000);
 });
 
 test("no balance yet: no buffer, but the held lines still add up", () => {
-  const b = A.cashBuffer(acct({ held: [{ id: "r", label: "Rent", amount: 834, on: true }] }), "2026-12-07");
+  const b = A.cashBuffer(acct({ held: [{ id: "r", label: "Rent", amount: 600, on: true }] }), "2026-12-07");
   assert.equal(b.hasBalance, false);
   assert.equal(b.buffer, null);
-  assert.equal(b.held, 834);
+  assert.equal(b.held, 600);
   assert.equal(b.daysOld, null);
 });
 
 test("a buffer can go negative, and an old balance is flagged after two weeks", () => {
-  const b = A.cashBuffer(acct({ balance: 500, balanceOn: "2026-11-01", held: [{ id: "r", amount: 834, on: true }] }), "2026-11-15");
-  assert.equal(b.buffer, -334);
+  const b = A.cashBuffer(acct({ balance: 500, balanceOn: "2026-11-01", held: [{ id: "r", amount: 600, on: true }] }), "2026-11-15");
+  assert.equal(b.buffer, -100);
   assert.equal(A.BALANCE_STALE_DAYS, 14);
   assert.equal(b.stale, false, "14 days is fine");
   assert.equal(A.cashBuffer(acct({ balance: 500, balanceOn: "2026-11-01" }), "2026-11-16").stale, true, "15 isn't");
 });
 
 test("November's Already there amount becomes the first held line, ticked", () => {
-  const old = { id: T212, name: "Trading 212", color: "#0ea5e9", kind: "savings", startAside: 708.59, startNote: "Lloyds card, Lakes trip" };
+  const old = { id: T212, name: "Trading 212", color: "#0ea5e9", kind: "savings", startAside: 550, startNote: "Lloyds card, Holiday" };
   const a = A.normalizeMoveAccount(old);
-  assert.deepEqual(a.held, [{ id: "start", label: "Lloyds card, Lakes trip", amount: 708.59, on: true }]);
+  assert.deepEqual(a.held, [{ id: "start", label: "Lloyds card, Holiday", amount: 550, on: true }]);
   assert.equal(a.startAside, undefined);
   assert.equal(a.startNote, undefined);
   // No note: a plain label. Nothing there: no line.
@@ -161,12 +161,12 @@ test("November's Already there amount becomes the first held line, ticked", () =
   assert.deepEqual(twice.held, a.held);
   // And it happens on load.
   const s = A.normalizeState({ entries: [], moveAccounts: [old] });
-  assert.equal(s.moveAccounts[0].held[0].amount, 708.59);
+  assert.equal(s.moveAccounts[0].held[0].amount, 550);
 });
 
 test("typed amounts: pounds with or without £ and commas, blank as nothing, junk refused", () => {
-  assert.equal(A.parsePounds("£3,240.50"), 3240.5);
-  assert.equal(A.parsePounds(" 834 "), 834);
+  assert.equal(A.parsePounds("£2,750.50"), 2750.5);
+  assert.equal(A.parsePounds(" 600 "), 600);
   assert.equal(A.parsePounds(""), 0);
   assert.equal(A.parsePounds("12.345"), 12.35);
   assert.equal(A.parsePounds("abc"), null);

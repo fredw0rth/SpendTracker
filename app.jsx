@@ -674,6 +674,33 @@ function weekIndexForDay(weeks, key) {
   return w ? w.index : null;
 }
 
+// ─── Spends dated before the period they count in ─────────────────────────────
+// A card spend made just before payday can still be pending when the period turns over, so it lands
+// on the NEXT bill. It belongs to the new period's budget, but its date is the day it was bought.
+// So a day up to EARLIER_DAYS before a period starts can be filed in that period, in its first week,
+// keeping its real date. Two weeks covers the slow ones (online orders, hotels, fuel) without
+// offering days that could only be a slip. Everywhere else already reads the week and the day
+// separately, so nothing downstream needs telling.
+const EARLIER_DAYS = 14;
+
+// The week a day would count in for this period: its own week, week one for a day just before the
+// period starts, or null when the period can't take it.
+function filingWeekFor(weeks, key) {
+  const own = weekIndexForDay(weeks, key);
+  if (own || !key || !weeks || !weeks.length) return own;
+  const first = weeks[0].start;
+  return key < dayKey(first) && key >= dayKey(addDays(first, -EARLIER_DAYS)) ? weeks[0].index : null;
+}
+
+// Those earlier days as week-shaped pages for the day picker, oldest first, numbered to run straight
+// into week one (…, -1, 0) so stepping back a page is always "index - 1".
+function earlierWeeks(weeks) {
+  if (!weeks || !weeks.length) return [];
+  const first = weeks[0].start;
+  return buildWeeks(addDays(first, -EARLIER_DAYS), addDays(first, -1))
+    .map((w, i, all) => ({ ...w, index: i - all.length + 1, earlier: true }));
+}
+
 // Today as a spend day, or null when today falls outside the period being viewed (an archived
 // month, or a period being previewed). londonNow rather than new Date so "today" agrees with the
 // rollover check and the current-week highlight instead of drifting on a travelling device.
@@ -908,9 +935,10 @@ function applyReconPinOp(list, op) {
 
 // ─── Posted dates ─────────────────────────────────────────────────────────────
 // The day a spend actually reached the card, as the statement shows it — often a day or three
-// after the day you logged it, because card payments sit as pending first. The logged day still
-// decides the week and the pay period; the posted day is kept alongside it (`postedOn` on an entry
-// or credit, `posted[occKey]` on a pin) so the export can line spends up with statements exactly.
+// after the day you logged it, because card payments sit as pending first. The logged day,
+// and the period it was logged in, still decide where it counts; the posted day is kept alongside
+// it (`postedOn` on an entry or credit, `posted[occKey]` on a pin) so the export can line spends up
+// with statements exactly.
 //
 // Written when a statement is uploaded or reopened, and only for pairings the matcher is sure of:
 // same amount to the penny, same day or within its few-day window. An "amounts don't match"
@@ -1108,7 +1136,7 @@ function rawReducer(s, a) {
 // it, then what happens to your data. Keep this honest — it is the only documentation inside the
 // app, and a topic describing a control that doesn't exist is worse than no topic at all.
 const HELP_TOPICS = [
-  ["The pay period", "SpendTracker follows your pay cycle, not the calendar month. A period runs from your last payday up to the day before your next one, and switches over automatically the moment payday arrives. Set your payday rule in Settings — last working day, last Friday, last calendar day, or a fixed date. The month label at the top names the period you're currently spending in."],
+  ["The pay period", "SpendTracker follows your pay cycle, not the calendar month. A period runs from your last payday up to the day before your next one, and switches over automatically the moment payday arrives. Set your payday rule in Settings — last working day, last Friday, last calendar day, or a fixed date. The month label at the top names the period you're currently spending in. Bought something just before payday that was still pending, so it lands on the next bill? Log it in the new period with its real date: tap the day at the top of the ＋ sheet, then ‹ back past Week 1. You can go back two weeks, and it counts in Week 1."],
   ["Weekly budgets & rollover", "Your monthly budget is split into weekly allowances. If you go over in a week, the difference is spread across the days of every week you have left, so a single big week doesn't all land on the next one and a short week gives up proportionally less than a full one. Overspend in the final week has nowhere left to spread, so it just shows as over. Fixed costs come off the weekly rate first, which is what keeps the weeks adding up to the same pot your remaining figure is measured against."],
   ["The “per day” figures", "On the current week you'll see two per-day numbers: how much you can spend each remaining day to stay inside this week, and the same across the rest of the whole period. They turn red as they get tight."],
   ["Logging: cards & types", "Tap ＋ (or “Log spend”) to record spending. Pick the card, then a type — Personal counts against your budget, Work is reimbursable and kept separate, Credit is money coming in, and Split is for shared payments. A credit also asks what it was: Refund / repaid (the default) or Gift / windfall. Both add to your budget, except a payment you tick against your Owed list, which doesn't. Money between your own accounts is a Move, not a credit. Amounts type in pence: the display fills from the right, so tapping 1-2-5-0 gives £12.50. You can log to any day of the period, not just today — the day picker sits above the keypad, and ‹ › step between weeks. Add a description if you want one, and you'll be asked for a category after saving. Tap any logged item to edit it. The ＋ button at the bottom-left logs to today from any tab."],
@@ -1122,7 +1150,7 @@ const HELP_TOPICS = [
   ["Trading 212 and other accounts for moves", "Some accounts hold money rather than pay for things — Trading 212, a savings pot. They live under Accounts for moves in Settings → Customisation, not with your payment types, so they only appear when you choose Move. Each gets a cash card on the Summary tab. Tap Update now and then to type in the cash balance (cash only, not investments): it's dated that day, and the date turns amber after two weeks. Under Held to come out, list money sitting there that isn't yours to keep, such as rent waiting to go out or last month's card bill. Untick a line once that money has gone out, and tick it again when it's back next month, so there's nothing to retype. The real cash buffer is the balance less everything still ticked. Logged moves don't change any of it: it's simply what you last entered."],
   ["Savings", "When a period ends, whatever budget you had left is banked on the Savings tab. The current period isn't counted until it finishes — so a brand-new month shows £0 saved until it rolls over — and the list shows each completed period's leftover, worked out against that period's own budget rather than today's."],
   ["The Summary tab", "The period at a glance: what's left, gross vs net, a per-card breakdown that matches each card's own statement, spending by category, a week-by-week breakdown you can tap to jump to, your largest spends (individually or added up by name), and how much of your spending came from pinned costs rather than logged ones. Almost everything on it opens the transactions behind it."],
-  ["Checking against your statement", "The Summary tab has a ⇄ Reconcile button. Export the CSV from your bank or card provider, upload it there, and SpendTracker cross-references it with everything you've logged — across the current period and finished ones, since a card statement rarely lines up with a payday. When a spend matches the statement exactly, the date it reached your card is noted for the export — the day you logged it still decides which week and pay period it counts in. It separates what's on the statement but never logged, amounts that don't match, things you logged that aren't on the statement, and everything that lines up. Matching goes on date and amount, not on the name, because your note to yourself (“Lunch”) never matches what your bank writes. Card payments, transfers and salary are recognised and skipped. Nothing is changed until you save it, the file never leaves your phone, and each card's statement is remembered so you don't re-upload it."],
+  ["Checking against your statement", "The Summary tab has a ⇄ Reconcile button. Export the CSV from your bank or card provider, upload it there, and SpendTracker cross-references it with everything you've logged — across the current period and finished ones, since a card statement rarely lines up with a payday. When a spend matches the statement exactly, the date it reached your card is noted for the export — the day you logged it still decides which week and pay period it counts in. It separates what's on the statement but never logged, amounts that don't match, things you logged that aren't on the statement, and everything that lines up. Matching goes on date and amount, not on the name, because your note to yourself (“Lunch”) never matches what your bank writes. When you add a missing spend from the two weeks before a payday, you choose which of the two periods it counts in. Card payments, transfers and salary are recognised and skipped. Nothing is changed until you save it, the file never leaves your phone, and each card's statement is remembered so you don't re-upload it."],
   ["Going back to a past period", "The ◀ ▶ arrows beside the month name on the Week tab step back through finished periods, and Settings has a “Go back to…” button for the most recent one. Their figures reflect that period's own budget and payday rule, and any edits you make there apply only to it — your current period is left untouched."],
   ["Exporting your data", "Summary → ↗ Export gives you three things. The Report is the period written out in full — every spend by day, the gross/net split, categories, cards and what you're owed. The Spreadsheet is one row per transaction for Excel or Numbers — everything, or just the dates you choose (there are shortcuts for this period and the tax year) — with a column showing which pay period each one was logged in, and the date it reached your card once a statement has matched it. The Report opens with this period's totals for a monthly review — housing, essentials, discretionary, card spend and money in — ready to copy across. The Data file is your whole account, and it's the one that imports back into SpendTracker (Settings → Import data) to rebuild everything: periods, pinned costs, categories, cards, budgets and settings. The data file is not encrypted, so anyone who opens it can read it — for a copy that's safe to store or send, use Export account instead."],
   ["Making it yours", "Settings → Customisation is where the app bends to you. Payment types are yours to name and colour — cards, cash, whatever you actually use, up to 12. Categories work the same way, with an icon each. And there's a light theme as well as the dark one. Anything currently in use is protected from deletion, so you can't strand a logged spend."],
@@ -1623,6 +1651,9 @@ function App() {
   // Mutation routers: while viewing a past period, edits write back into that archive slot
   // rather than live state. Everything else in the app calls these instead of dispatch directly,
   // so WeekPanel, PinCard, etc. don't need to know which mode they're in.
+  // The period a spend sheet opened from the statement screen writes to, whose weeks it has to use:
+  // that screen reaches every period, and the one on show behind it is often a different one.
+  const reconPeriod = reconTarget !== undefined ? reconcilePeriods(state).find(p => p.archiveIndex === reconTarget) : null;
   const reconOp = (kind, op, payload) => dispatch({ type:"RECONCILE_APPLY", ops:[{ archiveIndex: reconTarget, kind, op, ...payload }] });
 
   // Money owed back. Deliberately NOT routed through addEntry/delEntry below: those decide where
@@ -2276,7 +2307,9 @@ function App() {
         onStampPosted={ops => dispatch({ type:"RECONCILE_APPLY", ops })}
         onClose={() => { setShowReconcile(false); setReconcileWith(null); setReconTarget(undefined); }} />}
 
-      {(showEntryFor !== null || editTarget) && <EntryModal weekIndex={editTarget ? editTarget.weekIndex : showEntryFor} weeks={weeks} edit={editTarget} defaultMethod={state.lastMethod || state.methods[0].id} categories={state.categories} categoryPrompt={state.categoryPrompt} descriptionPrompt={state.descriptionPrompt} owedRows={owedRows} onSaveMove={addMove} onAddCategory={cat => dispatch({ type:"SETTINGS", patch:{ categories: [...state.categories, cat] } })} prefill={entryPrefill} onSave={addEntry} onSaveCredit={addCredit} onUpdate={updEntry} onUpdateCredit={updCredit} onDeleteEntry={delEntry} onClose={() => { setShowEntryFor(null); setEditTarget(null); setEntryPrefill(null); setReconTarget(undefined); }} />}
+      {(showEntryFor !== null || editTarget) && <EntryModal weekIndex={editTarget ? editTarget.weekIndex : showEntryFor}
+        weeks={reconPeriod ? reconPeriod.weeks : weeks} periodLabel={reconPeriod ? reconPeriod.label : periodData.monthLabel}
+        countIn={reconPeriod && !editTarget ? { periods: exportPeriods(state), value: reconTarget, onChange: setReconTarget } : null} edit={editTarget} defaultMethod={state.lastMethod || state.methods[0].id} categories={state.categories} categoryPrompt={state.categoryPrompt} descriptionPrompt={state.descriptionPrompt} owedRows={owedRows} onSaveMove={addMove} onAddCategory={cat => dispatch({ type:"SETTINGS", patch:{ categories: [...state.categories, cat] } })} prefill={entryPrefill} onSave={addEntry} onSaveCredit={addCredit} onUpdate={updEntry} onUpdateCredit={updCredit} onDeleteEntry={delEntry} onClose={() => { setShowEntryFor(null); setEditTarget(null); setEntryPrefill(null); setReconTarget(undefined); }} />}
       {(showAddPin || editPin) && <PinModal pin={editPin} categories={state.categories} onAddCategory={cat => dispatch({ type:"SETTINGS", patch:{ categories: [...state.categories, cat] } })} onSave={pin => { if (editPin) dispatch({ type: "UPD_PIN", pin }); else dispatch({ type: "ADD_PIN", pin }); setShowAddPin(false); setEditPin(null); }} onClose={() => { setShowAddPin(false); setEditPin(null); }} />}
       {showExport && <ExportModal data={effectiveData} account={state} weeks={weeks} rebalancedBudgets={rebalancedBudgets} onClose={() => setShowExport(false)} />}
       {showBackup && <BackupModal onClose={() => { setShowBackup(false); try { setLastBackup(localStorage.getItem(LAST_BACKUP_KEY)); } catch (e) { /* ignore */ } }} />}
@@ -2612,7 +2645,7 @@ function WeekPanel({ week, weeks, entries, credits, weeklyBudget, isLastWeek, ca
               sees it and keeps measuring only real rows. Subtotal is that day's personal spend. */}
           {dayHeadingFor(renderUnits, i) && (
             <div style={S.dayHead}>
-              <span style={S.dayHeadLabel}>{unit.day ? dayKeyLabel(unit.day) : "Undated"}</span>
+              <span style={S.dayHeadLabel}>{unit.day ? dayKeyLabel(unit.day) : "Undated"}{unit.day && weeks.length && unit.day < dayKey(weeks[0].start) ? " · before this period" : ""}</span>
               {dayTotal(renderUnits, unit.day) > 0 && <span style={S.dayHeadTotal}>{fmt(dayTotal(renderUnits, unit.day))}</span>}
             </div>
           )}
@@ -3269,7 +3302,7 @@ function CategoryPicker({ categories, value, onPick, onCreate, onBack }) {
 }
 
 // ─── Entry Modal ──────────────────────────────────────────────────────────────
-function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories, categoryPrompt, descriptionPrompt, owedRows, onAddCategory, onSave, onSaveCredit, onSaveMove, onUpdate, onUpdateCredit, onDeleteEntry, onClose }) {
+function EntryModal({ weekIndex, weeks, periodLabel, countIn, edit, prefill, defaultMethod, categories, categoryPrompt, descriptionPrompt, owedRows, onAddCategory, onSave, onSaveCredit, onSaveMove, onUpdate, onUpdateCredit, onDeleteEntry, onClose }) {
   const editEntry = edit && edit.kind === "entry" ? edit.data : null;
   const editCredit = edit && edit.kind === "credit" ? edit.data : null;
   // A split (both halves) edited as one unit — its own self-contained editor further down.
@@ -3293,7 +3326,7 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
   // fresh every open (the modal is remounted per open), so a chosen day never persists across opens.
   const [selectedDay, setSelectedDay] = useState(() => {
     // A prefilled day wins: the statement says when the money actually left.
-    if (prefill && prefill.day && weekIndexForDay(weeks, prefill.day)) return prefill.day;
+    if (prefill && prefill.day && filingWeekFor(weeks, prefill.day)) return prefill.day;
     const w = (weeks || []).find(x => x.index === weekIndex) || (weeks || [])[0];
     if (!w || !w.days.length) return null;
     const today = todayDayKey(weeks);
@@ -3305,9 +3338,15 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
   // an override so another week can be browsed, and picking a day clears it again.
   const [pickerWeekOverride, setPickerWeekOverride] = useState(null);
   // The week is DERIVED from the chosen day and never stored separately — one control, so the two
-  // can't contradict each other and a dated entry can't be filed outside its own day's week. Falls
-  // back to the opening week only if there's no usable day (a period with no days can't happen).
-  const selectedWeek = weekIndexForDay(weeks, selectedDay) || weekIndex;
+  // can't contradict each other and a dated entry can't be filed outside its own day's week. The one
+  // exception is a day just before the period starts, which counts in week one (see filingWeekFor).
+  // Falls back to the opening week only if there's no usable day (a period with no days can't happen).
+  const selectedWeek = filingWeekFor(weeks, selectedDay) || weekIndex;
+  const datedEarlier = !isEdit && !!selectedDay && !!(weeks || []).length && selectedDay < dayKey(weeks[0].start);
+  // Adding from a statement, a day close to a payday could count in the period it was bought in or
+  // the one after. Offered only when there really are two; worked out from the day in hand, so a
+  // period that can't take it is never on offer.
+  const countInOptions = countIn && !isEdit ? countIn.periods.filter(p => filingWeekFor(p.weeks, selectedDay)) : [];
   // Fall back to the first method if the seeded id no longer exists (e.g. its type was removed).
   const [method, setMethod] = useState(() => {
     // A credit logged before credits carried a card has none, and nothing here can honestly guess
@@ -3597,7 +3636,12 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
   // partial week (the first week of a period starts on payday, mid-week) still lines up under the
   // right headings instead of sliding left. ‹ › step whole weeks, so filing into another week is
   // never lost by dropping the old week select.
-  const pickerWeek = (weeks || []).find(w => w.index === (pickerWeekOverride != null ? pickerWeekOverride : selectedWeek));
+  // Stepping back past week one reaches the last days before the period, for a spend that was still
+  // pending when it started.
+  const pickerPages = [...earlierWeeks(weeks), ...(weeks || [])];
+  const pickerWeek = pickerWeekOverride != null
+    ? pickerPages.find(w => w.index === pickerWeekOverride)
+    : (pickerPages.find(w => w.days.some(d => dayKey(d) === selectedDay)) || pickerPages.find(w => w.index === selectedWeek));
   const dayPicker = (!isEdit && dayPickerOpen && pickerWeek) ? (
     <div style={{ background:"var(--surface)", border:"1px solid var(--border)", borderRadius:10, padding:10, marginBottom:12 }}>
       <div style={{ display:"flex", gap:4, marginBottom:8 }}>
@@ -3616,12 +3660,12 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
         {Array.from({ length: 6 - weekCol(pickerWeek.days[pickerWeek.days.length - 1]) }).map((_, i) => <div key={"tp" + i} style={{ flex:1 }} />)}
       </div>
       <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:8 }}>
-        <button style={S.dayStepBtn} disabled={pickerWeek.index <= 1}
+        <button style={S.dayStepBtn} aria-label="Earlier week" disabled={pickerWeek.index <= pickerPages[0].index}
           onClick={() => setPickerWeekOverride(pickerWeek.index - 1)}>‹</button>
         <span style={{ fontSize:11, color:"var(--text-secondary)", textAlign:"center", flex:1 }}>
-          Week {pickerWeek.index} · {dateStr(pickerWeek.start)}–{dateStr(pickerWeek.end)}
+          {pickerWeek.earlier ? "Before this period" : `Week ${pickerWeek.index}`} · {dateStr(pickerWeek.start)}–{dateStr(pickerWeek.end)}
         </span>
-        <button style={S.dayStepBtn} disabled={pickerWeek.index >= (weeks || []).length}
+        <button style={S.dayStepBtn} aria-label="Later week" disabled={pickerWeek.index >= pickerPages[pickerPages.length - 1].index}
           onClick={() => setPickerWeekOverride(pickerWeek.index + 1)}>›</button>
       </div>
     </div>
@@ -3705,6 +3749,24 @@ function EntryModal({ weekIndex, weeks, edit, prefill, defaultMethod, categories
   return (
     <Modal onClose={onClose} title={title}>
       {dayPicker}
+      {countInOptions.length > 1 && (
+        <div style={{ marginBottom:12 }}>
+          <div style={subheading}>Count it in</div>
+          <div style={{ display:"flex", gap:6 }}>
+            {countInOptions.map(p => {
+              const on = p.archiveIndex === countIn.value;
+              return <button key={String(p.archiveIndex)} aria-pressed={on} onClick={() => { countIn.onChange(p.archiveIndex); setPickerWeekOverride(null); }}
+                style={{ flex:1, background: on ? "var(--surface-2)" : "var(--surface)", border:`1px solid ${on ? "var(--border-strong)" : "var(--border)"}`, borderRadius:8,
+                         color: on ? "var(--text-heading)" : "var(--text-muted)", padding:"9px 4px", fontSize:12, fontWeight:600, cursor:"pointer" }}>{p.label}</button>;
+            })}
+          </div>
+        </div>
+      )}
+      {datedEarlier && (
+        <div style={{ fontSize:12, color:"var(--text-secondary)", lineHeight:1.5, marginBottom:12, textAlign:"center" }}>
+          From before this period. Counts in <strong style={{ color:"var(--text-heading)" }}>{periodLabel}, Week {selectedWeek}</strong>.
+        </div>
+      )}
       <div style={{ background:"var(--surface-2)", borderRadius:12, padding:"14px 20px", marginBottom:12, textAlign:"center", border:`1px solid ${flash ? mc.border : "var(--border-strong)"}`, opacity: isSplitEdit ? 0.7 : 1 }}>
         {displayCaption && <div style={{ fontSize:11, color:"#a855f7", fontWeight:600, marginBottom:4, textTransform:"uppercase", letterSpacing:"0.04em" }}>{displayCaption}</div>}
         <div style={{ fontSize: displayStr.length > 7 ? 30 : 42, fontWeight:800, color: flash ? "#22c55e" : "var(--text-heading)" }}>
@@ -4823,8 +4885,11 @@ const LEDGER_COLS = ["loggingPeriod", "periodStart", "periodEnd", "week", "weekS
   "status", "spendGroup", "dateBasis", "cardAccount", "accountType", "creditKind", "claimStatus", "claimedOn",
   "postedDate", "repaysAmount", "repays", "settledBy", "moveTo", "moveToAccountType", "movePurpose", "moveComesOut"];
 
+// `range.period` names a pay period as well as its dates: everything logged in it is included, even a
+// spend dated just before it started (see filingWeekFor), which its dates alone would leave out.
 function ledgerRowInRange(r, range) {
   if (!range || (!range.from && !range.to)) return true;
+  if (range.period && r.loggingPeriod === range.period) return true;
   const lo = r.date || r.weekStart || r.periodStart;
   const hi = r.date || r.weekEnd || r.periodEnd;
   if (!lo || !hi) return true; // nothing to place it by — keep it rather than drop it
@@ -5358,7 +5423,8 @@ function ExportModal({ data, account, weeks, rebalancedBudgets, onClose }) {
     { label: "Last tax year", range: ukTaxYearRange(today, -1) },
   ];
   const rangeBackwards = from && to && from > to;
-  const range = { from, to };
+  const onThisPeriod = !!from && from === PRESETS[1].range.from && to === PRESETS[1].range.to;
+  const range = onThisPeriod ? { from, to, period: livePeriod.label } : { from, to };
   const ledgerOpts = { includeUpcoming };
   const ledgerCount = format === "ledger" && !rangeBackwards ? buildLedgerRows(account, range, ledgerOpts).length : 0;
   const rangeSlug = from || to ? `${from || "start"}-to-${to || dayKey(today)}` : exportSlug(dayKey(today));
