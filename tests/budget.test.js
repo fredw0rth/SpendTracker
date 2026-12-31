@@ -160,6 +160,68 @@ test("credits offset that week's spend before any overspend is measured", () => 
   WEEKS.forEach(w => near(after[w.index], base[w.index], `week ${w.index}: credit cancelled the overspend`));
 });
 
+// ─── Gifts ────────────────────────────────────────────────────────────────────
+// A gift is new money for the period, so it raises its own week and every later one. It used to
+// count only in the week it was logged, so a gift logged in a four-day first week was stranded there.
+
+const gift = (over) => Object.assign({ id: "g", amount: 100, kind: "gift", weekIndex: 1 }, over || {});
+const total = (budgets) => WEEKS.reduce((s, w) => s + budgets[w.index], 0);
+
+test("a gift raises its own week and every later one by the same amount per day", () => {
+  const base = A.getRebalancedBudgets(WEEKS, [], 700, []);
+  const after = A.getRebalancedBudgets(WEEKS, [], 700, [gift()]);
+  WEEKS.forEach(w => near(after[w.index], base[w.index] + 100 * (w.days.length / PERIOD_DAYS), `week ${w.index}`));
+  near(total(after), total(base) + 100, "the weeks add up to the budget plus the gift");
+});
+
+test("a gift part-way through leaves the weeks before it alone", () => {
+  const third = WEEKS[2];
+  const base = A.getRebalancedBudgets(WEEKS, [], 700, []);
+  const after = A.getRebalancedBudgets(WEEKS, [], 700, [gift({ weekIndex: third.index })]);
+  WEEKS.slice(0, 2).forEach(w => near(after[w.index], base[w.index], `week ${w.index} untouched`));
+  const days = WEEKS.slice(2).reduce((s, w) => s + w.days.length, 0);
+  WEEKS.slice(2).forEach(w => near(after[w.index], base[w.index] + 100 * (w.days.length / days), `week ${w.index} raised`));
+});
+
+test("a gift in the final week all goes to that week", () => {
+  const last = WEEKS[WEEKS.length - 1];
+  const base = A.getRebalancedBudgets(WEEKS, [], 700, []);
+  const after = A.getRebalancedBudgets(WEEKS, [], 700, [gift({ weekIndex: last.index })]);
+  WEEKS.forEach(w => near(after[w.index], base[w.index] + (w === last ? 100 : 0), `week ${w.index}`));
+});
+
+test("spending a whole gift in the week it arrives puts the later weeks back where they were", () => {
+  const base = A.getRebalancedBudgets(WEEKS, [], 700, []);
+  for (const at of WEEKS.slice(0, -1)) {
+    const spend = [entry({ amount: base[at.index] + 100, weekIndex: at.index })];
+    const after = A.getRebalancedBudgets(WEEKS, spend, 700, [gift({ weekIndex: at.index })]);
+    WEEKS.filter(w => w.index > at.index).forEach(w => near(after[w.index], base[w.index], `gift in ${at.index}, week ${w.index}`));
+  }
+});
+
+test("only a gift is shared out: a refund, an older kind and a paid-back gift behave as before", () => {
+  const base = A.getRebalancedBudgets(WEEKS, [], 700, []);
+  for (const kind of ["refund", "interest", "other", "income", "transfer", undefined]) {
+    const after = A.getRebalancedBudgets(WEEKS, [], 700, [gift({ kind })]);
+    WEEKS.forEach(w => near(after[w.index], base[w.index], `${kind}, week ${w.index}`));
+  }
+  const linked = A.getRebalancedBudgets(WEEKS, [], 700, [gift({ repays: ["x"], repaysAmount: 100 })]);
+  WEEKS.forEach(w => near(linked[w.index], base[w.index], `paid back, week ${w.index}`));
+});
+
+test("a gift is never counted twice: week by week, what's left still adds up to the period's remaining", () => {
+  const weekly = 1000 / WEEKS_IN_PERIOD;
+  const entries = [entry({ amount: 90, weekIndex: 1 }), entry({ id: "e2", amount: 60, weekIndex: 3 })];
+  const credits = [gift(), gift({ id: "g2", amount: 40, weekIndex: 3 }), { id: "r", amount: 25, kind: "refund", weekIndex: 3 }];
+  const budgets = A.getRebalancedBudgets(WEEKS, entries, weekly, credits);
+  const left = WEEKS.reduce((s, w) => s + budgets[w.index]
+    - entries.filter(e => e.weekIndex === w.index).reduce((t, e) => t + e.amount, 0)
+    + A.weekCreditTotal(credits.filter(c => c.weekIndex === w.index)), 0);
+  const { remaining } = A.computeBudgetSummary(data({ entries, credits }), WEEKS_IN_PERIOD, 10);
+  near(left, remaining, "weeks vs period");
+  assert.equal(A.weekCreditTotal(credits), 25, "only the refund counts against a week's spending");
+});
+
 test("a week's budget never goes negative, however large the earlier overspend", () => {
   const budgets = A.getRebalancedBudgets(
     WEEKS, [entry({ amount: 100000, weekIndex: 1 })], 700, []);

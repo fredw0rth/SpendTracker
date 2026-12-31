@@ -81,6 +81,13 @@ const creditCountsToBudget = (c) => !!c && !NON_BUDGET_CREDIT_KINDS.includes(c.k
 const creditBudgetAmount = (c) => !creditCountsToBudget(c) ? 0
   : Math.max(0, (c.amount || 0) - Math.min(c.amount || 0, c.repaysAmount || 0));
 const budgetCreditTotal = (credits) => (credits || []).reduce((s, c) => s + creditBudgetAmount(c), 0);
+// Within the period, a gift works differently from every other credit. A refund undoes spending in
+// the week it's logged, so it offsets that week. A gift is new money for the period, so it raises
+// the weekly budgets instead: its own week and every one after it (see getRebalancedBudgets).
+// Anything comparing ONE WEEK's spending with its budget must use weekCreditTotal, or the gift is
+// counted twice — once in the week's budget and again as a credit against its spending.
+const isGift = (c) => !!c && c.kind === "gift";
+const weekCreditTotal = (credits) => budgetCreditTotal((credits || []).filter(c => !isGift(c)));
 // What saving a credit stores about the Owed items ticked on it: the ids, for reference, and the
 // whole amount as paid back once anything is ticked. Amounts aren't matched up on purpose: one
 // housemate's payment might cover two bills, or two payments one bill.
@@ -1137,9 +1144,9 @@ function rawReducer(s, a) {
 // app, and a topic describing a control that doesn't exist is worse than no topic at all.
 const HELP_TOPICS = [
   ["The pay period", "SpendTracker follows your pay cycle, not the calendar month. A period runs from your last payday up to the day before your next one, and switches over automatically the moment payday arrives. Set your payday rule in Settings — last working day, last Friday, last calendar day, or a fixed date. The month label at the top names the period you're currently spending in. Bought something just before payday that was still pending, so it lands on the next bill? Log it in the new period with its real date: tap the day at the top of the ＋ sheet, then ‹ back past Week 1. You can go back two weeks, and it counts in Week 1."],
-  ["Weekly budgets & rollover", "Your monthly budget is split into weekly allowances. If you go over in a week, the difference is spread across the days of every week you have left, so a single big week doesn't all land on the next one and a short week gives up proportionally less than a full one. Overspend in the final week has nowhere left to spread, so it just shows as over. Fixed costs come off the weekly rate first, which is what keeps the weeks adding up to the same pot your remaining figure is measured against."],
+  ["Weekly budgets & rollover", "Your monthly budget is split into weekly allowances. If you go over in a week, the difference is spread across the days of every week you have left, so a single big week doesn't all land on the next one and a short week gives up proportionally less than a full one. Overspend in the final week has nowhere left to spread, so it just shows as over. Fixed costs come off the weekly rate first, which is what keeps the weeks adding up to the same pot your remaining figure is measured against. A gift works the other way: it's shared across the days from the week you log it to the end of the period, so every one of those weeks gets a bit more. Spend it all at once and that week shows as over, but the later weeks only go back to what they were."],
   ["The “per day” figures", "On the current week you'll see two per-day numbers: how much you can spend each remaining day to stay inside this week, and the same across the rest of the whole period. They turn red as they get tight."],
-  ["Logging: cards & types", "Tap ＋ (or “Log spend”) to record spending. Pick the card, then a type — Personal counts against your budget, Work is reimbursable and kept separate, Credit is money coming in, and Split is for shared payments. A credit also asks what it was: Refund / repaid (the default) or Gift / windfall. Both add to your budget, except a payment you tick against your Owed list, which doesn't. Money between your own accounts is a Move, not a credit. Amounts type in pence: the display fills from the right, so tapping 1-2-5-0 gives £12.50. You can log to any day of the period, not just today — the day picker sits above the keypad, and ‹ › step between weeks. Add a description if you want one, and you'll be asked for a category after saving. Tap any logged item to edit it. The ＋ button at the bottom-left logs to today from any tab."],
+  ["Logging: cards & types", "Tap ＋ (or “Log spend”) to record spending. Pick the card, then a type — Personal counts against your budget, Work is reimbursable and kept separate, Credit is money coming in, and Split is for shared payments. A credit also asks what it was: Refund / repaid (the default) or Gift / windfall. Both add to your budget, except a payment you tick against your Owed list, which doesn't. A refund counts in the week you log it; a gift is shared across that week and the rest of the period. Money between your own accounts is a Move, not a credit. Amounts type in pence: the display fills from the right, so tapping 1-2-5-0 gives £12.50. You can log to any day of the period, not just today — the day picker sits above the keypad, and ‹ › step between weeks. Add a description if you want one, and you'll be asked for a category after saving. Tap any logged item to edit it. The ＋ button at the bottom-left logs to today from any tab."],
   ["Splitting a payment", "Choose Split, enter the full amount you paid, then enter just the part that isn't yours — a friend's share, or a work expense. Your share counts against your budget; the rest is set aside and doesn't. Both halves stay linked, so tapping either opens the whole split in one editor, and reconciliation treats it as the single card transaction it really was."],
   ["Spending categories", "Categories say what a spend was for — Groceries, Transport, and so on. Pick one when you log, or from the prompt straight after saving. Only personal spending carries a category, since that's what's being budgeted. In Edit mode on the week log you can categorise a run of spends at once. The Summary tab totals your spending by category, and you can tap into any of them. Make your own in Settings → Customisation: name, colour and icon, up to 24, drag to reorder. Each category also says whether it counts as Housing, Essentials or Discretionary — set once there, never asked when logging — and the spreadsheet export carries that on every row."],
   ["Pinned costs", "Pins are fixed, recurring costs — rent, subscriptions, a gym. They count against the period's budget automatically without logging them each time, and carry across periods. Give a pin a Daily, Weekly or Monthly frequency and it's dropped straight into the right day of the log, counting against that week; leave it as One-off and it's a flat cost for the whole period instead. Any single occurrence can be skipped, moved to another week, reordered, or given a different amount without disturbing the others — useful when one month's bill comes in higher. Mark a pin Work or Split to keep it out of your personal total. A new pin starts on a date you choose — that's its first payment, and it repeats on the same day after that — so it's never added to days already behind you. You can also give it an end date, after which it stops."],
@@ -1211,21 +1218,31 @@ function HelpCard({ focus }) {
 // days still after it. The final week has nowhere left to spread to, so an overspend there just
 // shows as "over" (the period's last absorber). Lapsed earlier weeks are never touched. Underspend
 // does not roll forward (month-level "remaining" and the per-day-of-month figure already reflect it).
+//
+// A gift is the mirror image of an overspend: it raises its own week and every later one by the same
+// amount per day. Spend the lot in the week it arrives and that week shows as over, but the overspend
+// takes back exactly what the gift gave the later weeks, so they end up where they started.
 function getRebalancedBudgets(weeks, entries, weeklyBudget, credits) {
   const N = weeks.length;
   const dailyRate = weeklyBudget / 7;
   const spend = weeks.map(w => {
     const gross = entries.filter(e => e.weekIndex === w.index && e.type === "personal").reduce((s,e)=>s+e.amount,0);
-    const wCredits = budgetCreditTotal((credits || []).filter(c => c.weekIndex === w.index));
+    const wCredits = weekCreditTotal((credits || []).filter(c => c.weekIndex === w.index));
     return gross - wCredits;
+  });
+  const daysFrom = (i) => weeks.slice(i).reduce((s, x) => s + x.days.length, 0);
+  const raise = new Array(N).fill(0); // added to each week by gifts logged in it or earlier
+  weeks.forEach((w, i) => {
+    const gifts = budgetCreditTotal((credits || []).filter(c => isGift(c) && c.weekIndex === w.index));
+    if (gifts > 0) for (let j = i; j < N; j++) raise[j] += gifts * (weeks[j].days.length / daysFrom(i));
   });
   const reduction = new Array(N).fill(0); // budget cut carried into each week from earlier overspends
   const budgets = {};
   weeks.forEach((w, i) => {
-    const eff = Math.max(dailyRate * w.days.length - reduction[i], 0);
+    const eff = Math.max(dailyRate * w.days.length + raise[i] - reduction[i], 0);
     budgets[w.index] = eff;
     const over = Math.max(spend[i] - eff, 0);
-    const daysLeft = weeks.slice(i + 1).reduce((s, x) => s + x.days.length, 0);
+    const daysLeft = daysFrom(i + 1);
     if (over > 0 && daysLeft > 0) {
       for (let j = i + 1; j < N; j++) reduction[j] += over * (weeks[j].days.length / daysLeft);
     }
@@ -1636,7 +1653,7 @@ function App() {
 
   const currentWeekBudget = currentWeekObj ? (rebalancedBudgets[currentWeekObj.index] ?? spendableWeekly) : spendableWeekly;
   const currentWeekSpent = currentWeekObj ? effectiveData.entries.filter(e=>e.weekIndex===currentWeekObj.index&&e.type==="personal").reduce((s,e)=>s+e.amount,0) : 0;
-  const currentWeekCredits = currentWeekObj ? budgetCreditTotal((effectiveData.credits || []).filter(c=>c.weekIndex===currentWeekObj.index)) : 0;
+  const currentWeekCredits = currentWeekObj ? weekCreditTotal((effectiveData.credits || []).filter(c=>c.weekIndex===currentWeekObj.index)) : 0;
   // Deliberately unclamped, to match the month figure: once you're over, both per-day cards go
   // negative together. Flooring one at zero while the other ran negative made the pair disagree
   // exactly when the overspend mattered most.
@@ -2327,7 +2344,7 @@ function WeekPanel({ week, weeks, entries, credits, weeklyBudget, isLastWeek, ca
   const pinEditable = !!onSkipPin;
   const personal = entries.filter(e => e.type === "personal");
   const spent = personal.reduce((s, e) => s + e.amount, 0);
-  const creditsTotal = budgetCreditTotal(credits);
+  const creditsTotal = weekCreditTotal(credits); // gifts are already in weeklyBudget
   const netSpent = spent - creditsTotal;
   const over = netSpent - weeklyBudget;
   const pct = weeklyBudget > 0 ? Math.min((netSpent / weeklyBudget) * 100, 100) : 0;
@@ -3828,6 +3845,11 @@ function EntryModal({ weekIndex, weeks, periodLabel, countIn, edit, prefill, def
             {NON_BUDGET_CREDIT_KINDS.includes(retiredKind.id) ? " It doesn't add to what you can spend." : ""} Switch to Refund / repaid or Gift / windfall if you like.
           </div>
         )}
+        {creditKind === "gift" && (
+          <div style={{ fontSize:11, color:"var(--text-secondary)", lineHeight:1.5, marginBottom:10 }}>
+            Adds to your budget, shared across this week and the rest of the period.
+          </div>
+        )}
         {offersRepay && (() => {
           const picked = repayOptions.filter(r => repays.includes(r.entry.id));
           return (
@@ -4882,7 +4904,7 @@ function paydayRuleLabel(d) {
 //     Finances Tracker's spending charts draw their budget lines from this and weekBudget, finding
 //     both by name.
 //   • weekBudget — what the row's week had to spend at the start, as the Week tab shows it before
-//     any overspend is carried forward: the weekly budget less a share of the period's one-off
+//     any overspend is carried forward or gift shared out: the weekly budget less a share of the period's one-off
 //     pins, scaled to the days in that week (a period's first and last weeks are often short).
 //     Blank on rows with no week.
 const LEDGER_COLS = ["loggingPeriod", "periodStart", "periodEnd", "week", "weekStart", "weekEnd", "date",

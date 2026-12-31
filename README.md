@@ -238,6 +238,14 @@ offered, and a spend dated there counts in Week 1 of the new period. The week lo
 this period", and in the Spreadsheet its `date` is before its `periodStart`. The **This period**
 shortcut there includes it; a date range you type in goes on `date` alone.
 
+## Gifts and the weekly budgets
+
+A refund cancels out spending, so it counts only in the week it's logged. A gift is new money for the
+period, so it's shared by days across the week it's logged in and every later one (`getRebalancedBudgets`).
+Spend it all at once and that week shows as over, but the later weeks only go back to where they were.
+Money that arrives before payday but is meant for the next period can be logged in the new one with its
+real date, the same way as a pending spend.
+
 ## Checking your logging against a real statement
 
 The Summary tab has a **⇄ Reconcile** button. Export the CSV from your bank or card provider,
